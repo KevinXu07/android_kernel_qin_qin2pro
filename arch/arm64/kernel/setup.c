@@ -183,7 +183,7 @@ static bool __init qin2pro_runtime_prefix(const char *token, int len)
 		"androidboot.verifiedbootstate=", "androidboot.flash.locked=",
 		"androidboot.slot_suffix=", "androidboot.bootdevice=",
 		"sysdump_magic=", "modem=", "ltemode=", "rfboard.id=",
-		"rfhw.id=", "crystal=", "32k.less=",
+		"rfhw.id=", "crystal=", "32k.less=", "calibration=",
 	};
 	int i;
 
@@ -205,6 +205,7 @@ static int __init qin2pro_merge_runtime_args(const void *source, int source_len,
 						const void *target, int target_len)
 {
 	const char *src = source;
+	const char *limit;
 	int out_len;
 
 	if (!target || target_len < 1 || target_len > sizeof(qin2pro_bootargs))
@@ -215,12 +216,13 @@ static int __init qin2pro_merge_runtime_args(const void *source, int source_len,
 
 	/* Keep only boot-mode/identity values from the bootloader.  In particular,
 	 * never reintroduce its root=/dev/ram0 or stock lcd_name. */
-	while (source && source_len > 1 && *src) {
+	limit = src + (source ? source_len : 0);
+	while (src < limit && *src) {
 		const char *start = src;
 		const char *end = src;
 		int len;
 
-		while (*end && *end != ' ' && *end != '\t')
+		while (end < limit && *end && *end != ' ' && *end != '\t')
 			end++;
 		len = end - start;
 		if (len > 0 && qin2pro_runtime_prefix(start, len) &&
@@ -242,11 +244,8 @@ static int __init qin2pro_merge_runtime_args(const void *source, int source_len,
 				qin2pro_bootargs[out_len] = '\0';
 			}
 		}
-		while (*end == ' ' || *end == '\t')
+		while (end < limit && (*end == ' ' || *end == '\t'))
 			end++;
-		if (source_len <= end - (const char *)source)
-			break;
-		source_len -= end - src;
 		src = end;
 	}
 	return out_len + 1;
