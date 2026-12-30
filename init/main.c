@@ -64,8 +64,6 @@
 #include <linux/kthread.h>
 #include <linux/fs.h>
 #include <linux/reboot.h>
-#include <linux/kmsg_dump.h>
-#include <linux/mm.h>
 #include <linux/sched.h>
 #include <linux/sched/init.h>
 #include <linux/signal.h>
@@ -142,12 +140,6 @@ static char *initcall_command_line;
 
 static char *execute_command;
 static char *ramdisk_execute_command;
-
-extern void __init qin2pro_fb_mark3(unsigned int n);
-static int qin_wd_thread(void *unused);
-static void qin_wd_early_nodes(void);
-static unsigned int qin2pro_icall_seq __initdata;
-#define QIN_MARK(n) qin2pro_fb_mark3(n)
 
 /*
  * Used to generate warnings if static_key manipulation functions are used
@@ -572,7 +564,6 @@ asmlinkage __visible void __init start_kernel(void)
 	page_address_init();
 	pr_notice("%s", linux_banner);
 	setup_arch(&command_line);
-	QIN_MARK(777);
 	/*
 	 * Set up the the initial canary and entropy after arch
 	 * and after adding latent and command line entropy.
@@ -937,10 +928,8 @@ static void __init do_initcall_level(int level)
 		   level, level,
 		   NULL, &repair_env_string);
 
-	for (fn = initcall_levels[level]; fn < initcall_levels[level+1]; fn++) {
-		QIN_MARK(++qin2pro_icall_seq);
+	for (fn = initcall_levels[level]; fn < initcall_levels[level+1]; fn++)
 		do_one_initcall(*fn);
-	}
 }
 
 static void __init do_initcalls(void)
@@ -973,10 +962,8 @@ static void __init do_pre_smp_initcalls(void)
 {
 	initcall_t *fn;
 
-	for (fn = __initcall_start; fn < __initcall0_start; fn++) {
-		QIN_MARK(++qin2pro_icall_seq);
+	for (fn = __initcall_start; fn < __initcall0_start; fn++)
 		do_one_initcall(*fn);
-	}
 }
 
 /*
@@ -1046,92 +1033,12 @@ static inline void mark_readonly(void)
 }
 #endif
 
-#define QIN_P11_BASE	(1UL * 1024 * 1024)
-#define QIN_WIN		(256 * 1024)
-#define QIN_BUFSZ	(240 * 1024)
-
-static char *qin_wd_buf;
-static size_t qin_wd_buflen;
-
-static void qin_dump_cb(struct kmsg_dumper *d, enum kmsg_dump_reason r)
-{
-	kmsg_dump_get_buffer(d, true, qin_wd_buf, QIN_BUFSZ, &qin_wd_buflen);
-}
-
-static struct kmsg_dumper qin_kd = { .dump = qin_dump_cb };
-
-static void qin_wd_dump_kmsg(unsigned int win)
-{
-	struct file *f;
-	long err_kmsg = 0, err_p11 = 0;
-	char status[96];
-	loff_t wpos = QIN_P11_BASE + win * QIN_WIN;
-	int n;
-
-	qin_wd_buf = (char *)__get_free_pages(GFP_KERNEL, 6);
-	if (!qin_wd_buf)
-		return;
-	qin_wd_buflen = 0;
-
-	f = filp_open("/dev/kmsg", O_RDONLY | O_NONBLOCK, 0);
-	if (IS_ERR(f)) {
-		err_kmsg = PTR_ERR(f);
-	} else {
-		mm_segment_t old;
-		loff_t rpos = 0;
-		ssize_t r;
-
-		old = get_fs();
-		set_fs(KERNEL_DS);
-		while (qin_wd_buflen < QIN_BUFSZ) {
-			r = vfs_read(f, qin_wd_buf + qin_wd_buflen,
-				     QIN_BUFSZ - qin_wd_buflen, &rpos);
-			if (r <= 0) {
-				err_kmsg = r;
-				break;
-			}
-			qin_wd_buflen += r;
-		}
-		set_fs(old);
-		filp_close(f, NULL);
-	}
-
-	if (!qin_wd_buflen) {
-		kmsg_dump_register(&qin_kd);
-		kmsg_dump(KMSG_DUMP_OOPS);
-		kmsg_dump_unregister(&qin_kd);
-	}
-
-	n = snprintf(status, sizeof(status),
-		     "\n=== QINWD win%u kmsg_err=%ld buflen=%u ===\n",
-		     win, err_kmsg, (unsigned)qin_wd_buflen);
-
-	f = filp_open("/dev/block/mmcblk0p11",
-		      O_WRONLY | O_SYNC | O_LARGEFILE, 0);
-	if (IS_ERR(f))
-		f = filp_open("/dev/mmcblk0p11",
-			      O_WRONLY | O_SYNC | O_LARGEFILE, 0);
-	if (IS_ERR(f)) {
-		qin_wd_early_nodes();
-		f = filp_open("/dev/qinp11",
-			      O_WRONLY | O_SYNC | O_LARGEFILE, 0);
-	}
-	if (IS_ERR(f)) {
-		err_p11 = PTR_ERR(f);
-	} else {
-		kernel_write(f, status, n, &wpos);
-		if (qin_wd_buflen)
-			kernel_write(f, qin_wd_buf, qin_wd_buflen, &wpos);
-		vfs_fsync(f, 0);
-		filp_close(f, NULL);
-	}
-
-	free_pages((unsigned long)qin_wd_buf, 6);
-	qin_wd_buf = NULL;
-}
-
-/* create block-dev nodes directly in the ramfs rootfs so kmsg dumps to
- * p11 work even before devtmpfs is mounted (initcall phase). */
+/*
+ * Boot watchdog: until userspace reports a finished boot, keep a
+ * boot-recovery command in misc (p4) so a failed boot ends in recovery.
+ * Create the block-dev node directly in the rootfs so this works even
+ * before devtmpfs is mounted.
+ */
 static int qin_wd_early_nodes_done;
 
 static void qin_wd_early_nodes(void)
@@ -1147,7 +1054,6 @@ static void qin_wd_early_nodes(void)
 		set_fs(old);
 		return;
 	}
-	sys_mknod("/dev/qinp11", S_IFBLK | 0600, new_decode_dev(MKDEV(179, 11)));
 	sys_mknod("/dev/qinp4", S_IFBLK | 0600, new_decode_dev(MKDEV(179, 4)));
 	set_fs(old);
 	qin_wd_early_nodes_done = 1;
@@ -1250,9 +1156,6 @@ static int __ref kernel_init(void *unused)
 
 	kernel_init_freeable();
 
-
-
-	QIN_MARK(909);
 	kthread_run(qin_wd_thread, NULL, "qin_wd");
 	/* need to finish all async __init code before freeing the memory */
 	async_synchronize_full();
@@ -1311,7 +1214,7 @@ static noinline void __init kernel_init_freeable(void)
 	 */
 	set_mems_allowed(node_states[N_MEMORY]);
 
-	QIN_MARK(901);
+	cad_pid = task_pid(current);
 
 	smp_prepare_cpus(setup_max_cpus);
 
@@ -1319,21 +1222,17 @@ static noinline void __init kernel_init_freeable(void)
 
 	init_mm_internals();
 
-	QIN_MARK(902);
 	do_pre_smp_initcalls();
 	lockup_detector_init();
 
 	smp_init();
 	sched_init_smp();
 
-	QIN_MARK(903);
 	page_alloc_init_late();
 	/* Initialize page ext after all struct pages are initialized. */
 	page_ext_init();
 
 	do_basic_setup();
-
-	QIN_MARK(905);
 
 	test_executor_init();
 
@@ -1353,9 +1252,7 @@ static noinline void __init kernel_init_freeable(void)
 
 	if (sys_access((const char __user *) ramdisk_execute_command, 0) != 0) {
 		ramdisk_execute_command = NULL;
-		QIN_MARK(907);
 		prepare_namespace();
-		QIN_MARK(908);
 	}
 
 	/*
