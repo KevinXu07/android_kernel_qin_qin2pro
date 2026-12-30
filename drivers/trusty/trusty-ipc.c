@@ -14,11 +14,9 @@
 
 #include <linux/aio.h>
 #include <linux/kernel.h>
-#include <linux/delay.h>
 #include <linux/module.h>
 #include <linux/cdev.h>
 #include <linux/slab.h>
-#include <linux/mm.h>
 #include <linux/fs.h>
 #include <linux/poll.h>
 #include <linux/idr.h>
@@ -35,9 +33,6 @@
 #include <linux/virtio_config.h>
 
 #include <linux/trusty/trusty_ipc.h>
-
-/* debug helper implemented in trusty-virtio.c */
-void trusty_debug_vq_info(struct virtqueue *vq, u16 *uidx, u16 *uid);
 
 #define MAX_DEVICES			4
 
@@ -192,57 +187,6 @@ static void _free_shareable_mem(size_t sz, void *va, phys_addr_t pa)
 	free_pages_exact(va, sz);
 }
 
-#define QIN_MB_MAX 256
-static DEFINE_SPINLOCK(qin_mb_lock);
-static void *qin_mb_live[QIN_MB_MAX];
-
-static void qin_mb_track(void *mb)
-{
-	unsigned long flags;
-	int i;
-
-	spin_lock_irqsave(&qin_mb_lock, flags);
-	for (i = 0; i < QIN_MB_MAX; i++) {
-		if (!qin_mb_live[i]) {
-			qin_mb_live[i] = mb;
-			break;
-		}
-	}
-	spin_unlock_irqrestore(&qin_mb_lock, flags);
-}
-
-static void qin_mb_untrack(void *mb)
-{
-	unsigned long flags;
-	int i;
-
-	spin_lock_irqsave(&qin_mb_lock, flags);
-	for (i = 0; i < QIN_MB_MAX; i++) {
-		if (qin_mb_live[i] == mb) {
-			qin_mb_live[i] = NULL;
-			break;
-		}
-	}
-	spin_unlock_irqrestore(&qin_mb_lock, flags);
-}
-
-static bool qin_mb_is_live(void *mb)
-{
-	unsigned long flags;
-	bool found = false;
-	int i;
-
-	spin_lock_irqsave(&qin_mb_lock, flags);
-	for (i = 0; i < QIN_MB_MAX; i++) {
-		if (qin_mb_live[i] == mb) {
-			found = true;
-			break;
-		}
-	}
-	spin_unlock_irqrestore(&qin_mb_lock, flags);
-	return found;
-}
-
 static struct tipc_msg_buf *_alloc_msg_buf(size_t sz)
 {
 	struct tipc_msg_buf *mb;
@@ -259,11 +203,6 @@ static struct tipc_msg_buf *_alloc_msg_buf(size_t sz)
 
 	mb->buf_sz = sz;
 
-	pr_info("QINDIAG mb_alloc mb=%px va=%px pa=%llx sz=%zu caller=%pS\n",
-		mb, mb->buf_va, (u64)mb->buf_pa, mb->buf_sz,
-		__builtin_return_address(0));
-	qin_mb_track(mb);
-
 	return mb;
 
 err_alloc:
@@ -273,10 +212,6 @@ err_alloc:
 
 static void _free_msg_buf(struct tipc_msg_buf *mb)
 {
-	pr_info("QINDIAG mb_free mb=%px va=%px sz=%zu caller=%pS live=%d\n",
-		mb, mb->buf_va, mb->buf_sz, __builtin_return_address(0),
-		qin_mb_is_live(mb));
-	qin_mb_untrack(mb);
 	_free_shareable_mem(mb->buf_sz, mb->buf_va, mb->buf_pa);
 	kfree(mb);
 }
@@ -1509,14 +1444,7 @@ static void _go_online(struct tipc_virtio_dev *vds)
 		vds->state = VDS_ONLINE;
 	mutex_unlock(&vds->lock);
 
-	/* v171: create the node immediately (stock timing).  The early-boot
-	 * hang seen in v164/v168 is believed to be the trusty-log stray
-	 * writes fixed in v170, not the node timing itself. */
-	dev_info(&vds->vdev->dev,
-		 "QINDIAG go_online: creating cdev node (no delay)\n");
 	create_cdev_node(vds, &vds->cdev_node);
-	dev_info(&vds->vdev->dev,
-		 "QINDIAG go_online: cdev node done\n");
 
 	dev_info(&vds->vdev->dev, "is online\n");
 }
@@ -1666,7 +1594,6 @@ static void _handle_ctrl_msg(struct tipc_virtio_dev *vds,
 static struct tipc_msg_buf *_handle_rxbuf(struct tipc_virtio_dev *vds,
 			 struct tipc_msg_buf *rxbuf, size_t rxlen)
 {
-	dev_info(&vds->vdev->dev, "QINDIAG rxbuf\n");
 	struct tipc_msg_hdr *msg;
 	struct tipc_msg_buf *newbuf = rxbuf;
 	struct device *dev = &vds->vdev->dev;
@@ -1728,40 +1655,9 @@ static void _rxvq_cb(struct virtqueue *rxvq)
 
 	mutex_lock(&vds->lock);
 	while ((mb = virtqueue_get_buf(rxvq, &len)) != NULL) {
-		u16 uidx, uid;
-
-		trusty_debug_vq_info(rxvq, &uidx, &uid);
-
-		if (!qin_mb_is_live(mb)) {
-			dev_err(&rxvq->vdev->dev,
-				"QINDIAG token not live mb=%px len=%u uidx=%u uid=%u\n",
-				mb, len, uidx, uid);
-			break;
-		}
-		if (!virt_addr_valid(mb) || !virt_addr_valid(mb->buf_va)) {
-			dev_err(&rxvq->vdev->dev,
-				"QINDIAG bad token mb=%px len=%u uidx=%u uid=%u\n",
-				mb, len, uidx, uid);
-			break;
-		}
-		dev_info(&rxvq->vdev->dev,
-			 "QINDIAG rxvq mb=%px va=%px pa=%llx sz=%zu len=%u uidx=%u uid=%u\n",
-			 mb, mb->buf_va, (u64)mb->buf_pa, mb->buf_sz, len,
-			 uidx, uid);
-
 		mutex_unlock(&vds->lock);
 		mb = _handle_rxbuf(vds, mb, len);
 		mutex_lock(&vds->lock);
-		if (!mb || !qin_mb_is_live(mb) ||
-		    !virt_addr_valid(mb->buf_va)) {
-			dev_err(&rxvq->vdev->dev,
-				"QINDIAG bad newbuf mb=%px live=%d\n", mb,
-				mb ? qin_mb_is_live(mb) : 0);
-			break;
-		}
-		dev_info(&rxvq->vdev->dev,
-			 "QINDIAG rxvq handled new=%px va=%px sz=%zu\n",
-			 mb, mb->buf_va, mb->buf_sz);
 
 		/* one avail entry per buffer: the SPRD TOS tipc device only
 		 * accepts a single iovec per entry (MAX_TX_IOVS == 1). */
@@ -1836,10 +1732,6 @@ static int tipc_virtio_probe(struct virtio_device *vdev)
 	/* get configuration if present */
 	vdev->config->get(vdev, 0, &config, sizeof(config));
 
-	dev_info(&vdev->dev,
-		 "QINDIAG tipc cfg: name=%s max=%u align=%u\n",
-		 config.dev_name, config.msg_buf_max_size,
-		 config.msg_buf_alignment);
 	/* copy dev name */
 	strncpy(vds->cdev_name, config.dev_name, sizeof(vds->cdev_name));
 	vds->cdev_name[sizeof(vds->cdev_name)-1] = '\0';
@@ -1892,7 +1784,6 @@ static int tipc_virtio_probe(struct virtio_device *vdev)
 	}
 	/* QIN: tell the secure side that rx buffers are available */
 	virtqueue_kick(vds->rxvq);
-	dev_info(&vdev->dev, "QINDIAG rx kick sent\n");
 
 	vdev->priv = vds;
 	vds->state = VDS_OFFLINE;
