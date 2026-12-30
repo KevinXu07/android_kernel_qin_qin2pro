@@ -16,6 +16,7 @@
 #include <linux/printk.h>
 #include <linux/trusty/trusty.h>
 #include <linux/trusty/smcall.h>
+#include <asm/cacheflush.h>
 
 static int get_mem_attr(struct page *page, pgprot_t pgprot)
 {
@@ -121,14 +122,24 @@ int trusty_call32_mem_buf(struct device *dev, u32 smcnr,
 	if (ret)
 		return ret;
 
+	/* QIN: SPRD TOS shares these buffers without hardware coherency, so
+	 * make sure our writes (vring addresses, status, features) reached DRAM
+	 * before the SMC, and drop stale lines afterwards so we observe what the
+	 * secure side wrote back. */
+	__flush_dcache_area(page_address(page), size);
+
 	if (SMC_IS_FASTCALL(smcnr)) {
-		return trusty_fast_call32(dev, smcnr,
+		int r = trusty_fast_call32(dev, smcnr,
 					  (u32)pg_inf.attr,
 					  (u32)(pg_inf.attr >> 32), size);
+		__flush_dcache_area(page_address(page), size);
+		return r;
 	} else {
-		return trusty_std_call32(dev, smcnr,
+		int r = trusty_std_call32(dev, smcnr,
 					 (u32)pg_inf.attr,
 					 (u32)(pg_inf.attr >> 32), size);
+		__flush_dcache_area(page_address(page), size);
+		return r;
 	}
 }
 

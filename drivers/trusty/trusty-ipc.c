@@ -14,9 +14,11 @@
 
 #include <linux/aio.h>
 #include <linux/kernel.h>
+#include <linux/delay.h>
 #include <linux/module.h>
 #include <linux/cdev.h>
 #include <linux/slab.h>
+#include <linux/mm.h>
 #include <linux/fs.h>
 #include <linux/poll.h>
 #include <linux/idr.h>
@@ -33,6 +35,9 @@
 #include <linux/virtio_config.h>
 
 #include <linux/trusty/trusty_ipc.h>
+
+/* debug helper implemented in trusty-virtio.c */
+void trusty_debug_vq_info(struct virtqueue *vq, u16 *uidx, u16 *uid);
 
 #define MAX_DEVICES			4
 
@@ -187,6 +192,57 @@ static void _free_shareable_mem(size_t sz, void *va, phys_addr_t pa)
 	free_pages_exact(va, sz);
 }
 
+#define QIN_MB_MAX 256
+static DEFINE_SPINLOCK(qin_mb_lock);
+static void *qin_mb_live[QIN_MB_MAX];
+
+static void qin_mb_track(void *mb)
+{
+	unsigned long flags;
+	int i;
+
+	spin_lock_irqsave(&qin_mb_lock, flags);
+	for (i = 0; i < QIN_MB_MAX; i++) {
+		if (!qin_mb_live[i]) {
+			qin_mb_live[i] = mb;
+			break;
+		}
+	}
+	spin_unlock_irqrestore(&qin_mb_lock, flags);
+}
+
+static void qin_mb_untrack(void *mb)
+{
+	unsigned long flags;
+	int i;
+
+	spin_lock_irqsave(&qin_mb_lock, flags);
+	for (i = 0; i < QIN_MB_MAX; i++) {
+		if (qin_mb_live[i] == mb) {
+			qin_mb_live[i] = NULL;
+			break;
+		}
+	}
+	spin_unlock_irqrestore(&qin_mb_lock, flags);
+}
+
+static bool qin_mb_is_live(void *mb)
+{
+	unsigned long flags;
+	bool found = false;
+	int i;
+
+	spin_lock_irqsave(&qin_mb_lock, flags);
+	for (i = 0; i < QIN_MB_MAX; i++) {
+		if (qin_mb_live[i] == mb) {
+			found = true;
+			break;
+		}
+	}
+	spin_unlock_irqrestore(&qin_mb_lock, flags);
+	return found;
+}
+
 static struct tipc_msg_buf *_alloc_msg_buf(size_t sz)
 {
 	struct tipc_msg_buf *mb;
@@ -203,6 +259,11 @@ static struct tipc_msg_buf *_alloc_msg_buf(size_t sz)
 
 	mb->buf_sz = sz;
 
+	pr_info("QINDIAG mb_alloc mb=%px va=%px pa=%llx sz=%zu caller=%pS\n",
+		mb, mb->buf_va, (u64)mb->buf_pa, mb->buf_sz,
+		__builtin_return_address(0));
+	qin_mb_track(mb);
+
 	return mb;
 
 err_alloc:
@@ -212,6 +273,10 @@ err_alloc:
 
 static void _free_msg_buf(struct tipc_msg_buf *mb)
 {
+	pr_info("QINDIAG mb_free mb=%px va=%px sz=%zu caller=%pS live=%d\n",
+		mb, mb->buf_va, mb->buf_sz, __builtin_return_address(0),
+		qin_mb_is_live(mb));
+	qin_mb_untrack(mb);
 	_free_shareable_mem(mb->buf_sz, mb->buf_va, mb->buf_pa);
 	kfree(mb);
 }
@@ -1444,7 +1509,14 @@ static void _go_online(struct tipc_virtio_dev *vds)
 		vds->state = VDS_ONLINE;
 	mutex_unlock(&vds->lock);
 
+	/* v171: create the node immediately (stock timing).  The early-boot
+	 * hang seen in v164/v168 is believed to be the trusty-log stray
+	 * writes fixed in v170, not the node timing itself. */
+	dev_info(&vds->vdev->dev,
+		 "QINDIAG go_online: creating cdev node (no delay)\n");
 	create_cdev_node(vds, &vds->cdev_node);
+	dev_info(&vds->vdev->dev,
+		 "QINDIAG go_online: cdev node done\n");
 
 	dev_info(&vds->vdev->dev, "is online\n");
 }
@@ -1594,6 +1666,7 @@ static void _handle_ctrl_msg(struct tipc_virtio_dev *vds,
 static struct tipc_msg_buf *_handle_rxbuf(struct tipc_virtio_dev *vds,
 			 struct tipc_msg_buf *rxbuf, size_t rxlen)
 {
+	dev_info(&vds->vdev->dev, "QINDIAG rxbuf\n");
 	struct tipc_msg_hdr *msg;
 	struct tipc_msg_buf *newbuf = rxbuf;
 	struct device *dev = &vds->vdev->dev;
@@ -1647,81 +1720,59 @@ drop_it:
 
 static void _rxvq_cb(struct virtqueue *rxvq)
 {
-	unsigned int len = 0;
+	unsigned int len;
 	struct tipc_msg_buf *mb;
 	unsigned int msg_cnt = 0;
 	struct tipc_virtio_dev *vds = rxvq->vdev->priv;
-
-	struct list_head *msg_buf_list;
-	struct list_head *pos, *pos_next;
-	unsigned int one_time_processed_len = 0;
-	unsigned int rxvq_num = virtqueue_get_vring_size(rxvq);
-	struct scatterlist *sg;
-	int err, i = 0;
+	struct scatterlist sg;
 
 	mutex_lock(&vds->lock);
-	while ((msg_buf_list = virtqueue_get_buf(rxvq, &len)) != NULL) {
+	while ((mb = virtqueue_get_buf(rxvq, &len)) != NULL) {
+		u16 uidx, uid;
 
-		dev_dbg(&rxvq->vdev->dev,
-				"%s: received %d bytes from trusty\n",
-				__func__, len);
+		trusty_debug_vq_info(rxvq, &uidx, &uid);
 
-		sg = kcalloc(rxvq_num, sizeof(*sg), GFP_KERNEL);
-		if (!sg) {
-			err = -ENOMEM;
-			goto err_sg;
+		if (!qin_mb_is_live(mb)) {
+			dev_err(&rxvq->vdev->dev,
+				"QINDIAG token not live mb=%px len=%u uidx=%u uid=%u\n",
+				mb, len, uidx, uid);
+			break;
 		}
-
-		list_for_each_safe(pos, pos_next, msg_buf_list) {
-			mb = list_entry(pos, struct tipc_msg_buf, node);
-
-			if (len > 0) {
-				list_del(&mb->node);
-				if (len > mb->buf_sz) {
-					one_time_processed_len = mb->buf_sz;
-				} else {
-					one_time_processed_len = len;
-				}
-
-				mutex_unlock(&vds->lock);
-
-				mb = _handle_rxbuf(vds, mb,
-						one_time_processed_len);
-
-				mutex_lock(&vds->lock);
-				list_add_tail(&mb->node, msg_buf_list);
-				len -= one_time_processed_len;
-				msg_cnt++;
-			} else {
-				break;
-			}
+		if (!virt_addr_valid(mb) || !virt_addr_valid(mb->buf_va)) {
+			dev_err(&rxvq->vdev->dev,
+				"QINDIAG bad token mb=%px len=%u uidx=%u uid=%u\n",
+				mb, len, uidx, uid);
+			break;
 		}
+		dev_info(&rxvq->vdev->dev,
+			 "QINDIAG rxvq mb=%px va=%px pa=%llx sz=%zu len=%u uidx=%u uid=%u\n",
+			 mb, mb->buf_va, (u64)mb->buf_pa, mb->buf_sz, len,
+			 uidx, uid);
 
-		i = 0;
-		sg_init_table(sg, rxvq_num);
-		list_for_each(pos,  msg_buf_list) {
-			mb = list_entry(pos, struct tipc_msg_buf, node);
-			sg_set_buf(&(sg[i++]), mb->buf_va, mb->buf_sz);
+		mutex_unlock(&vds->lock);
+		mb = _handle_rxbuf(vds, mb, len);
+		mutex_lock(&vds->lock);
+		if (!mb || !qin_mb_is_live(mb) ||
+		    !virt_addr_valid(mb->buf_va)) {
+			dev_err(&rxvq->vdev->dev,
+				"QINDIAG bad newbuf mb=%px live=%d\n", mb,
+				mb ? qin_mb_is_live(mb) : 0);
+			break;
 		}
-		sg_mark_end(&(sg[i-1]));
+		dev_info(&rxvq->vdev->dev,
+			 "QINDIAG rxvq handled new=%px va=%px sz=%zu\n",
+			 mb, mb->buf_va, mb->buf_sz);
 
-		err = virtqueue_add_inbuf(vds->rxvq,
-				sg, rxvq_num, msg_buf_list, GFP_KERNEL);
-		WARN_ON(err); /* sanity check; this can't really happen */
-		kfree(sg);
-
-		if (msg_cnt)
-			virtqueue_kick(rxvq);
-
-		msg_cnt = 0;
+		/* one avail entry per buffer: the SPRD TOS tipc device only
+		 * accepts a single iovec per entry (MAX_TX_IOVS == 1). */
+		sg_init_one(&sg, mb->buf_va, mb->buf_sz);
+		WARN_ON(virtqueue_add_inbuf(rxvq, &sg, 1, mb, GFP_KERNEL));
+		msg_cnt++;
 	}
 	mutex_unlock(&vds->lock);
 
-	return;
-
-err_sg:
-	mutex_unlock(&vds->lock);
-	WARN_ON(err);
+	if (msg_cnt)
+		virtqueue_kick(rxvq);
 }
 
 static void _txvq_cb(struct virtqueue *txvq)
@@ -1759,10 +1810,6 @@ static int tipc_virtio_probe(struct virtio_device *vdev)
 	struct tipc_virtio_dev *vds;
 	struct tipc_dev_config config;
 	struct virtqueue *vqs[2];
-	struct list_head *msg_buf_list;
-	struct list_head *pos, *pos_next;
-	struct tipc_msg_buf *mb;
-	struct scatterlist *sg;
 	int rxvq_num;
 	vq_callback_t *vq_cbs[] = {_rxvq_cb, _txvq_cb};
 	const char *vq_names[] = { "rx", "tx" };
@@ -1789,9 +1836,22 @@ static int tipc_virtio_probe(struct virtio_device *vdev)
 	/* get configuration if present */
 	vdev->config->get(vdev, 0, &config, sizeof(config));
 
+	dev_info(&vdev->dev,
+		 "QINDIAG tipc cfg: name=%s max=%u align=%u\n",
+		 config.dev_name, config.msg_buf_max_size,
+		 config.msg_buf_alignment);
 	/* copy dev name */
 	strncpy(vds->cdev_name, config.dev_name, sizeof(vds->cdev_name));
 	vds->cdev_name[sizeof(vds->cdev_name)-1] = '\0';
+	/* The SPRD secure side does not always provide a device name, but the
+	 * stock 4.4.147 kernel still exposes default names (trusty-ipc-dev%d)
+	 * and vendor blobs (modem_control / libkernelbootcp) hardcode
+	 * /dev/trusty-ipc-dev0.  Fall back to the stock naming scheme. */
+	if (!vds->cdev_name[0]) {
+		static int tipc_dev_idx;
+		snprintf(vds->cdev_name, sizeof(vds->cdev_name),
+			 "dev%d", tipc_dev_idx++);
+	}
 
 	/* find tx virtqueues (rx and tx and in this order) */
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 14, 0)
@@ -1810,42 +1870,29 @@ static int tipc_virtio_probe(struct virtio_device *vdev)
 	vds->msg_buf_max_sz = config.msg_buf_max_size;
 	vds->msg_buf_max_cnt = virtqueue_get_vring_size(vds->txvq);
 
-	msg_buf_list = kzalloc(sizeof(*msg_buf_list), GFP_KERNEL);
-	if (!msg_buf_list) {
-		err = -ENOMEM;
-		goto err_find_vqs;
-	}
-	INIT_LIST_HEAD(msg_buf_list);
 	rxvq_num = virtqueue_get_vring_size(vds->rxvq);
-	/* set up the receive buffers */
+	/* Set up the receive buffers, one descriptor per buffer.  The SPRD TOS
+	 * tipc device only accepts a single iovec per avail entry, so posting
+	 * all buffers as one scatterlist chain fails with ERR_TOO_BIG and
+	 * GO_ONLINE is never queued. */
 	for (i = 0; i < rxvq_num; i++) {
+		struct scatterlist sg;
 		struct tipc_msg_buf *rxbuf;
 
 		rxbuf = _alloc_msg_buf(vds->msg_buf_max_sz);
 		if (!rxbuf) {
 			dev_err(&vdev->dev, "failed to allocate rx buffer\n");
 			err = -ENOMEM;
-			goto err_free_msg_buf_list;
+			goto err_free_rx_buffers;
 		}
-		list_add_tail(&rxbuf->node, msg_buf_list);
+		sg_init_one(&sg, rxbuf->buf_va, rxbuf->buf_sz);
+		err = virtqueue_add_inbuf(vds->rxvq, &sg, 1, rxbuf,
+					  GFP_KERNEL);
+		WARN_ON(err); /* sanity check; this can't really happen */
 	}
-
-	sg = kcalloc(rxvq_num, sizeof(*sg), GFP_KERNEL);
-	if (!sg) {
-		err = -ENOMEM;
-		goto err_free_rx_buffers;
-	}
-	sg_init_table(sg, rxvq_num);
-	i = 0;
-	list_for_each(pos, msg_buf_list) {
-		mb = list_entry(pos, struct tipc_msg_buf, node);
-		sg_set_buf(&(sg[i++]), mb->buf_va, mb->buf_sz);
-	}
-	sg_mark_end(&(sg[i-1]));
-	err = virtqueue_add_inbuf(vds->rxvq,
-			sg, rxvq_num, msg_buf_list, GFP_KERNEL);
-	WARN_ON(err); /* sanity check; this can't really happen */
-	kfree(sg);
+	/* QIN: tell the secure side that rx buffers are available */
+	virtqueue_kick(vds->rxvq);
+	dev_info(&vdev->dev, "QINDIAG rx kick sent\n");
 
 	vdev->priv = vds;
 	vds->state = VDS_OFFLINE;
@@ -1855,17 +1902,6 @@ static int tipc_virtio_probe(struct virtio_device *vdev)
 
 err_free_rx_buffers:
 	_cleanup_vq(vds->rxvq);
-err_free_msg_buf_list:
-	if (msg_buf_list) {
-		list_for_each_safe(pos, pos_next, msg_buf_list) {
-			mb = list_entry(pos, struct tipc_msg_buf, node);
-			if (mb) {
-				list_del(&mb->node);
-				_free_msg_buf(mb);
-			}
-		}
-		kfree(msg_buf_list);
-	}
 err_find_vqs:
 	kref_put(&vds->refcount, _free_vds);
 	return err;

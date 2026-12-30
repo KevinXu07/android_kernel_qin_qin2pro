@@ -48,6 +48,10 @@ struct trusty_log_state {
 	struct page **pages;
 	int num_pages;
 
+	/* QIN: stock (4.4) contiguous shared-log buffer */
+	struct page *log_page;
+	phys_addr_t log_pa;
+
 	int dumpable;
 
 	struct notifier_block call_notifier;
@@ -380,6 +384,70 @@ static int trusty_log_unregister_buf(struct device *trusty_dev, void *buf)
 	return 0;
 }
 
+/*
+ * QIN: the SPRD 2019 TOS implements the original 4.4 shared-log ABI:
+ *   SMC_SC_SHARED_LOG_ADD(pa_lo, pa_hi, size_in_bytes)
+ * where pa is a physically contiguous struct log_rb.  The stock kernel
+ * does alloc_pages(order 2) and passes 0x4000.  The pfn_list ABI used by
+ * this 4.14 driver makes TOS treat the pfn_list page as the ring with a
+ * size of num_pages *bytes*; sz - sizeof(log_rb) underflows and TOS log
+ * text runs linearly over the physical pages after it, corrupting kernel
+ * memory (seen as "rom part" from "...from partition" in a tipc mb).
+ */
+#define QIN_TRUSTY_LOG_SIZE	(PAGE_SIZE * 4)
+
+static int qin_log_register_stock(struct trusty_log_state *s)
+{
+	unsigned int order = get_order(QIN_TRUSTY_LOG_SIZE);
+	phys_addr_t pa;
+	int result;
+
+	s->log_page = alloc_pages(GFP_KERNEL | __GFP_ZERO, order);
+	if (!s->log_page)
+		return -ENOMEM;
+
+	s->log = page_address(s->log_page);
+	pa = page_to_phys(s->log_page);
+	s->log_pa = pa;
+
+	result = trusty_std_call32(s->trusty_dev, SMC_SC_SHARED_LOG_ADD,
+				   (u32)pa, (u32)((u64)pa >> 32),
+				   QIN_TRUSTY_LOG_SIZE);
+	if (result < 0) {
+		pr_err("trusty-log: SHARED_LOG_ADD (stock ABI) failed(%d)\n",
+		       result);
+		__free_pages(s->log_page, order);
+		s->log_page = NULL;
+		s->log = NULL;
+		return result;
+	}
+
+	pr_info("trusty-log: stock ABI buf pa=%pa size=0x%lx sz=%u\n",
+		&pa, (unsigned long)QIN_TRUSTY_LOG_SIZE, s->log->sz);
+	return 0;
+}
+
+static void qin_log_unregister_stock(struct trusty_log_state *s)
+{
+	phys_addr_t pa = s->log_pa;
+	int result;
+
+	if (!s->log_page)
+		return;
+
+	result = trusty_std_call32(s->trusty_dev, SMC_SC_SHARED_LOG_RM,
+				   (u32)pa, (u32)((u64)pa >> 32), 0);
+	if (result) {
+		/* TOS may still write to it: leak rather than free */
+		pr_err("trusty-log: SHARED_LOG_RM failed(%d), leaking buf\n",
+		       result);
+		return;
+	}
+	__free_pages(s->log_page, get_order(QIN_TRUSTY_LOG_SIZE));
+	s->log_page = NULL;
+	s->log = NULL;
+}
+
 #define trusty_log_dump_lock(s) ({ s->dumpable = 0; })
 #define trusty_log_dump_unlock(s) ({ s->dumpable = 1; })
 
@@ -399,6 +467,10 @@ static ssize_t trusty_logsize_store(struct device *dev,
 	}
 
 	s = platform_get_drvdata(to_platform_device(dev));
+
+	/* QIN: stock ABI uses a fixed contiguous buffer; no resizing */
+	if (s->log_page)
+		return -EPERM;
 
 	/* Disable log dumpping util log buffer resizing is done */
 	trusty_log_dump_lock(s);
@@ -495,25 +567,17 @@ static int trusty_log_probe(struct platform_device *pdev)
 	s->trusty_dev = s->dev->parent;
 	s->get = 0;
 
-	num_pages = TRUSTY_LOG_DEFAULT_SIZE >> PAGE_SHIFT;
-	pages = trusty_log_alloc_pages(num_pages, &log_buf);
-	if (IS_ERR(pages)) {
-		result = PTR_ERR(pages);
+	/* QIN: stock contiguous ABI (see qin_log_register_stock) */
+	(void)num_pages; (void)pages; (void)log_buf; (void)pfn_list;
+	result = qin_log_register_stock(s);
+	if (result) {
+		dev_err(&pdev->dev, "register failed(%d)\n", result);
 		goto error_alloc_pages;
 	}
 
-	pfn_list = trusty_log_register_buf(s->trusty_dev, pages, num_pages);
-	if (IS_ERR(pfn_list)) {
-		dev_err(&pdev->dev, "register failed(%ld)\n",
-			PTR_ERR(pfn_list));
-		result = PTR_ERR(pfn_list);
-		goto error_register_buf;
-	}
-
-	s->pages = pages;
-	s->num_pages = num_pages;
-	s->pfn_list = pfn_list;
-	s->log = log_buf;
+	s->pages = NULL;
+	s->num_pages = 0;
+	s->pfn_list = NULL;
 	s->get = 0;
 	s->dumpable = 1;
 
@@ -545,9 +609,7 @@ static int trusty_log_probe(struct platform_device *pdev)
 error_panic_notifier:
 	trusty_call_notifier_unregister(s->trusty_dev, &s->call_notifier);
 error_call_notifier:
-	trusty_log_unregister_buf(s->trusty_dev, pfn_list);
-error_register_buf:
-	trusty_log_free_pages(pages, num_pages, log_buf);
+	qin_log_unregister_stock(s);
 error_alloc_pages:
 	kfree(s);
 error_alloc_state:
@@ -565,9 +627,12 @@ static int trusty_log_remove(struct platform_device *pdev)
 					 &s->panic_notifier);
 	trusty_call_notifier_unregister(s->trusty_dev, &s->call_notifier);
 
-	trusty_log_unregister_buf(s->trusty_dev, s->pfn_list);
-
-	trusty_log_free_pages(s->pages, s->num_pages, s->log);
+	if (s->log_page) {
+		qin_log_unregister_stock(s);
+	} else {
+		trusty_log_unregister_buf(s->trusty_dev, s->pfn_list);
+		trusty_log_free_pages(s->pages, s->num_pages, s->log);
+	}
 
 	kfree(s);
 
