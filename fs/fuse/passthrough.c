@@ -195,9 +195,9 @@ ssize_t fuse_passthrough_mmap(struct file *file, struct vm_area_struct *vma)
 	if (file->f_flags & O_NOATIME)
 		return ret;
 
-	if ((!timespec_equal(&fuse_inode->i_mtime,
+	if ((!timespec64_equal(&fuse_inode->i_mtime,
 			       &passthrough_inode->i_mtime) ||
-	     !timespec_equal(&fuse_inode->i_ctime,
+	     !timespec64_equal(&fuse_inode->i_ctime,
 			       &passthrough_inode->i_ctime))) {
 		fuse_inode->i_mtime = passthrough_inode->i_mtime;
 		fuse_inode->i_ctime = passthrough_inode->i_ctime;

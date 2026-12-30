@@ -207,7 +207,7 @@ static time_t accum_days_in_year[] = {
 
 static void _exfat_truncate(struct inode *inode, loff_t old_size);
 
-void exfat_time_fat2unix(struct exfat_sb_info *sbi, struct timespec *ts,
+void exfat_time_fat2unix(struct exfat_sb_info *sbi, struct timespec64 *ts,
 						 DATE_TIME_T *tp)
 {
 	time_t year = tp->Year;
@@ -229,7 +229,7 @@ void exfat_time_fat2unix(struct exfat_sb_info *sbi, struct timespec *ts,
 	ts->tv_nsec = 0;
 }
 
-void exfat_time_unix2fat(struct exfat_sb_info *sbi, struct timespec *ts,
+void exfat_time_unix2fat(struct exfat_sb_info *sbi, struct timespec64 *ts,
 						 DATE_TIME_T *tp)
 {
 	time_t second = ts->tv_sec;
@@ -931,7 +931,7 @@ static int exfat_create(struct inode *dir, struct dentry *dentry, int mode,
 	PRINTK("exfat_create entered\n");
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(4,8,0)
-	struct timespec ts;
+	struct timespec64 ts;
 	ts = CURRENT_TIME_SEC;
 #else
 	ktime_get_real_seconds();
@@ -1107,7 +1107,7 @@ static int exfat_unlink(struct inode *dir, struct dentry *dentry)
 	PRINTK("exfat_unlink entered\n");
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(4,8,0)
-	struct timespec ts;
+	struct timespec64 ts;
 	ts = CURRENT_TIME_SEC;
 #else
 	ktime_get_real_seconds();
@@ -1169,7 +1169,7 @@ static int exfat_symlink(struct inode *dir, struct dentry *dentry, const char *t
 	PRINTK("exfat_symlink entered\n");
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(4,8,0)
-	struct timespec ts;
+	struct timespec64 ts;
 	ts = CURRENT_TIME_SEC;
 #else
 	ktime_get_real_seconds();
@@ -1253,7 +1253,7 @@ static int exfat_mkdir(struct inode *dir, struct dentry *dentry, int mode)
 	PRINTK("exfat_mkdir entered\n");
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(4,8,0)
-	struct timespec ts;
+	struct timespec64 ts;
 	ts = CURRENT_TIME_SEC;
 #else
 	ktime_get_real_seconds();
@@ -1314,7 +1314,7 @@ static int exfat_rmdir(struct inode *dir, struct dentry *dentry)
 	PRINTK("exfat_rmdir entered\n");
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(4,8,0)
-	struct timespec ts;
+	struct timespec64 ts;
 	ts = CURRENT_TIME_SEC;
 #else
 	ktime_get_real_seconds();
@@ -1396,7 +1396,7 @@ static int exfat_rename(struct inode *old_dir, struct dentry *old_dentry,
 	new_inode = new_dentry->d_inode;
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(4,8,0)
-	struct timespec ts;
+	struct timespec64 ts;
 	ts = CURRENT_TIME_SEC;
 #else
 	ktime_get_real_seconds();
@@ -2712,7 +2712,7 @@ static int exfat_read_root(struct inode *inode)
 	DIR_ENTRY_T info;
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(4,8,0)
-	struct timespec ts;
+	struct timespec64 ts;
 	ts = CURRENT_TIME_SEC;
 #else
 	ktime_get_real_seconds();

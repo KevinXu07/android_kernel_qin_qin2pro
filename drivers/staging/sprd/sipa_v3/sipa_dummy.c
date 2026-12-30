@@ -263,7 +263,7 @@ static void sipa_dummy_set_bootts(struct sipa_dummy *dummy,
 	struct sipa_dummy_ring *ring;
 
 	ring = &dummy->rings[smp_processor_id()];
-	cur_ts = ktime_get_boot_ns();
+	cur_ts = ktime_get_boottime_ns();
 	switch (field) {
 	case SIPA_DUMMY_TS_RD_EMPTY:
 		ring->last_read_empty = cur_ts;
