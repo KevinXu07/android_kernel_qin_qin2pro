@@ -63,6 +63,9 @@ endif
 
 obj-y					+= $(arm64-obj-y) vdso/ probes/
 obj-y					+= qin2pro_embedded_dtb.o
+# .incbin is not tracked by fixdep: name the search path and the dependency.
+AFLAGS_qin2pro_embedded_dtb.o		:= -Wa,-I$(srctree)/arch/arm64/kernel
+$(obj)/qin2pro_embedded_dtb.o: $(srctree)/arch/arm64/kernel/qin2pro_merged.dtb
 obj-m					+= $(arm64-obj-m)
 head-y					:= head.o
 extra-y					+= $(head-y) vmlinux.lds
