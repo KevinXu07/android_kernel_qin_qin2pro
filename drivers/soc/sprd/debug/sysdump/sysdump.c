@@ -1168,7 +1168,7 @@ int minidump_save_extend_information(const char *name, unsigned long paddr_start
 		pr_err("The name is empty, invalid!!\n");
 		return -1;
 	}
-	memcpy(str_name, name, strlen(name));
+	strlcpy(str_name, name, sizeof(str_name));
 	for (j = 0; j < strlen(str_name); j++) {
 		tmp = str_name[j];
 		if (tmp == '?' || tmp == '*' || tmp == '/' || tmp == '>' || tmp == '<' || tmp == '"' || tmp == '|') {
