@@ -19,6 +19,7 @@
 #include <linux/platform_device.h>
 #include <linux/spinlock.h>
 
+#include "qin-aw87339.h"
 #include "sprd-asoc-card-utils.h"
 #include "sprd-asoc-common.h"
 
@@ -162,8 +163,68 @@ static int hook_general_spk(int id, int on)
 	return HOOK_OK;
 }
 
+/*
+ * QIN: hook table and parse ported from the stock SC9863A 4.4 kernel.  The
+ * amps are two AW87339 on I2C (see qin-aw87339.c).  Like stock, the
+ * "ext_spk_r"/"ext_spk_l" GPIOs are only requested high, and are pulsed as a
+ * fallback when the I2C amp is missing.
+ */
+static int hook_spk_aw87xx(int id, int on)
+{
+	int ret;
+
+	/* select_mode 1 keeps only the left amp, 2 only the right one. */
+	if (on && ((id == BOARD_FUNC_SPK && select_mode == 1) ||
+		   (id == BOARD_FUNC_SPK1 && select_mode == 2)))
+		return HOOK_OK;
+
+	ret = qin_aw87339_set_speaker(id == BOARD_FUNC_SPK ? QIN_AW87339_R :
+				      QIN_AW87339_L, on);
+	if (ret == -ENODEV)
+		return hook_general_spk(id, on);
+
+	pr_info("%s id: %d, on: %d, ret: %d\n", __func__, id, on, ret);
+	/* Let the amp start before the first samples, as stock does. */
+	if (on && !ret)
+		msleep(52);
+
+	return HOOK_OK;
+}
+
+static int hook_rcv_switch_ctrl(int id, int on)
+{
+	int gpio = hook_spk_priv.gpio[id];
+	int ret = qin_aw87339_set_receiver(on);
+
+	if (ret != -ENODEV) {
+		pr_info("%s id: %d, on: %d, ret: %d\n", __func__, id, on, ret);
+		return HOOK_OK;
+	}
+
+	if (gpio <= 0) {
+		pr_err("%s gpio is invalid!\n", __func__);
+		return -EINVAL;
+	}
+
+	pr_info("%s id: %d, gpio: %d, on: %d\n", __func__, id, gpio, on);
+	gpio_set_value(gpio, on ? EN_LEVEL : !EN_LEVEL);
+
+	return HOOK_OK;
+}
+
 static struct sprd_asoc_ext_hook_map ext_hook_arr[] = {
-	{"general_speaker", hook_general_spk, EN_LEVEL},
+	{"aw87xx", hook_spk_aw87xx, EN_LEVEL},
+	{NULL, NULL, EN_LEVEL},
+	{"rcv_switch", hook_rcv_switch_ctrl, EN_LEVEL},
+};
+
+static const struct {
+	int type;
+	const char *name;
+} qin_gpio_map[] = {
+	{BOARD_FUNC_SPK, "ext_spk_r"},
+	{BOARD_FUNC_SPK1, "ext_spk_l"},
+	{BOARD_FUNC_EAR, "rcv_ctrl"},
 };
 
 static int sprd_asoc_card_parse_hook(struct device *dev,
@@ -172,7 +233,7 @@ static int sprd_asoc_card_parse_hook(struct device *dev,
 	struct device_node *np = dev->of_node;
 	const char *prop_pa_info = "sprd,spk-ext-pa-info";
 	const char *prop_pa_gpio = "sprd,spk-ext-pa-gpio";
-	int spk_cnt, elem_cnt, i;
+	int spk_cnt, elem_cnt, i, index;
 	int ret = 0;
 	unsigned long gpio_flag;
 	unsigned int ext_ctrl_type, share_gpio, hook_sel, priv_data;
@@ -192,10 +253,10 @@ static int sprd_asoc_card_parse_hook(struct device *dev,
 	}
 
 	spk_cnt = elem_cnt / CELL_NUMBER;
-	if (spk_cnt > BOARD_FUNC_MAX) {
+	if (spk_cnt > (int)ARRAY_SIZE(qin_gpio_map)) {
 		dev_warn(dev, "Speaker count %d is greater than %d!\n",
-			 spk_cnt, BOARD_FUNC_MAX);
-		spk_cnt = BOARD_FUNC_MAX;
+			 spk_cnt, (int)ARRAY_SIZE(qin_gpio_map));
+		spk_cnt = ARRAY_SIZE(qin_gpio_map);
 	}
 
 	spin_lock_init(&hook_spk_priv.lock);
@@ -207,13 +268,14 @@ static int sprd_asoc_card_parse_hook(struct device *dev,
 	ret = of_property_read_u32_array(np, prop_pa_info, buf, elem_cnt);
 	if (ret < 0) {
 		dev_err(dev, "Read property '%s' failed!\n", prop_pa_info);
-		//return ret;
+		return ret;
 	}
 
 	for (i = 0; i < spk_cnt; i++) {
+		const char *name = qin_gpio_map[i].name;
+		int type = qin_gpio_map[i].type;
 		int num = i * CELL_NUMBER;
 
-		/* Get the ctrl type */
 		ext_ctrl_type = buf[CELL_CTRL_TYPE + num];
 		if (ext_ctrl_type >= BOARD_FUNC_MAX) {
 			dev_err(dev, "Ext ctrl type %d is invalid!\n",
@@ -221,20 +283,23 @@ static int sprd_asoc_card_parse_hook(struct device *dev,
 			return -EINVAL;
 		}
 
-		/* Get the selection of hook function */
 		hook_sel = buf[CELL_HOOK + num];
-		if (hook_sel >= ARRAY_SIZE(ext_hook_arr)) {
+		if (hook_sel >= ARRAY_SIZE(ext_hook_arr) ||
+		    !ext_hook_arr[hook_sel].hook) {
 			dev_err(dev,
 				"Hook selection %d is invalid!\n", hook_sel);
 			return -EINVAL;
 		}
 		ext_hook->ext_ctrl[ext_ctrl_type] = ext_hook_arr[hook_sel].hook;
 
-		/* Get the private data */
 		priv_data = buf[CELL_PRIV + num];
-		hook_spk_priv.priv_data[ext_ctrl_type] = priv_data;
+		if (priv_data > GENERAL_SPK_MODE) {
+			dev_err(dev,
+				"mode selection %d is invalid!\n", priv_data);
+			return -EINVAL;
+		}
+		hook_spk_priv.priv_data[type] = priv_data;
 
-		/* Process the shared gpio */
 		share_gpio = buf[CELL_SHARE_GPIO + num];
 		if (share_gpio > 0) {
 			if (share_gpio > spk_cnt) {
@@ -243,30 +308,41 @@ static int sprd_asoc_card_parse_hook(struct device *dev,
 				ext_hook->ext_ctrl[ext_ctrl_type] = NULL;
 				return -EINVAL;
 			}
-			hook_spk_priv.gpio[ext_ctrl_type] =
+			hook_spk_priv.gpio[type] =
 				hook_spk_priv.gpio[share_gpio - 1];
+			pr_info("ext_ctrl_type %d hook_sel %d priv_data %d shares gpio %d (%s)",
+				ext_ctrl_type, hook_sel, priv_data,
+				hook_spk_priv.gpio[type], name);
 			continue;
 		}
 
-		ret = of_get_named_gpio_flags(np, prop_pa_gpio, i, NULL);
+		index = of_property_match_string(np, "sprd,spk-ext-pa-names",
+						 name);
+		if (index < 0) {
+			pr_err("%s :no match found for '%s' gpio\n",
+			       __func__, name);
+			ext_hook->ext_ctrl[ext_ctrl_type] = NULL;
+			continue;
+		}
+
+		ret = of_get_named_gpio_flags(np, prop_pa_gpio, index, NULL);
 		if (ret < 0) {
 			dev_err(dev, "Get gpio failed:%d!\n", ret);
 			ext_hook->ext_ctrl[ext_ctrl_type] = NULL;
 			return ret;
 		}
-		hook_spk_priv.gpio[ext_ctrl_type] = ret;
+		hook_spk_priv.gpio[type] = ret;
 
-		pr_info("ext_ctrl_type %d hook_sel %d priv_data %d gpio %d",
-			ext_ctrl_type, hook_sel, priv_data, ret);
+		pr_info("ext_ctrl_type %d hook_sel %d priv_data %d gpio %d (%s)",
+			ext_ctrl_type, hook_sel, priv_data, ret, name);
 
 		gpio_flag = GPIOF_DIR_OUT;
 		gpio_flag |= ext_hook_arr[hook_sel].en_level ?
 			GPIOF_INIT_HIGH : GPIOF_INIT_LOW;
-		ret = gpio_request_one(hook_spk_priv.gpio[ext_ctrl_type],
-				       gpio_flag, NULL);
+		ret = gpio_request_one(hook_spk_priv.gpio[type], gpio_flag,
+				       name);
 		if (ret < 0) {
-			dev_err(dev, "Gpio request[%d] failed:%d!\n",
-				ext_ctrl_type, ret);
+			dev_err(dev, "Gpio request failed:%d!\n", ret);
 			ext_hook->ext_ctrl[ext_ctrl_type] = NULL;
 			return ret;
 		}

@@ -8,7 +8,8 @@ subdir-ccflags-y			+= -I$(SPRD_SOUND_TREE)/include/ \
 
 obj-$(CONFIG_SND_SOC_SPRD)		+= sprd-asoc-common.o sprd-asoc-card-utils.o \
 					   sprd-asoc-card-utils-legacy.o \
-					   sprd-asoc-card-utils-hook.o
+					   sprd-asoc-card-utils-hook.o \
+					   qin-aw87339.o
 obj-$(CONFIG_SND_SOC_SPRD)		+= platform/
 obj-$(CONFIG_SND_SOC_SPRD)		+= codec/dummy-codec/
 obj-$(CONFIG_SND_SOC_SPRD_VBC_V4)	+= dai/vbc/v4/
