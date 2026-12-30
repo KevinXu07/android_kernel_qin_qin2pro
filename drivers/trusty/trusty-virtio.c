@@ -23,7 +23,6 @@
 #include <linux/remoteproc.h>
 
 #include <linux/platform_device.h>
-#include <linux/delay.h>
 #include <asm/cacheflush.h>
 #include <linux/trusty/smcall.h>
 #include <linux/trusty/trusty.h>
@@ -90,32 +89,6 @@ static void trusty_vring_sync(struct trusty_vring *tvr)
 		__flush_dcache_area(tvr->vaddr, tvr->size);
 }
 
-/* Debug helper for trusty-ipc.c (not part of the normal data path). */
-void trusty_debug_vq_info(struct virtqueue *vq, u16 *uidx, u16 *uid)
-{
-	struct trusty_vdev *tvdev = container_of(vq->vdev,
-						 struct trusty_vdev, vdev);
-	struct trusty_vring *tvr = NULL;
-	struct vring vr;
-	uint i;
-
-	*uidx = *uid = 0xffff;
-	for (i = 0; i < tvdev->vring_num; i++) {
-		if (tvdev->vrings[i].vq == vq) {
-			tvr = &tvdev->vrings[i];
-			break;
-		}
-	}
-	if (!tvr || !tvr->vaddr)
-		return;
-
-	vring_init(&vr, tvr->elem_num, tvr->vaddr, tvr->align);
-	*uidx = vr.used->idx;
-	if (*uidx)
-		*uid = vr.used->ring[(*uidx - 1) % tvr->elem_num].id;
-}
-EXPORT_SYMBOL_GPL(trusty_debug_vq_info);
-
 static void check_all_vqs(struct work_struct *work)
 {
 	uint i;
@@ -148,39 +121,6 @@ static void virtio_poll_func(struct work_struct *work)
 	queue_work(virtio_poll_ctx->check_wq, &virtio_poll_ctx->check_vqs);
 	if (--virtio_poll_left > 0)
 		schedule_delayed_work(&virtio_poll_work, msecs_to_jiffies(200));
-}
-
-static struct delayed_work virtio_diag_work;
-static struct trusty_ctx *virtio_diag_ctx;
-static int virtio_diag_stage;
-
-static void virtio_diag_dump(struct work_struct *work)
-{
-	struct trusty_ctx *tctx = virtio_diag_ctx;
-	uint i;
-	struct trusty_vdev *tvdev;
-
-	if (!tctx)
-		return;
-	mutex_lock(&tctx->mlock);
-	list_for_each_entry(tvdev, &tctx->vdev_list, node) {
-		for (i = 0; i < tvdev->vring_num; i++) {
-			struct trusty_vring *tvr = &tvdev->vrings[i];
-			struct vring vr;
-
-			vring_init(&vr, tvr->elem_num, tvr->vaddr, tvr->align);
-			dev_info(tctx->dev,
-				 "QINDIAG diag%d vq%u avail=%u used=%u aflags=0x%x uflags=0x%x d0<0x%llx,%u,0x%x> a0=%u\n",
-				 virtio_diag_stage, i, vr.avail->idx,
-				 vr.used->idx, vr.avail->flags, vr.used->flags,
-				 (u64)vr.desc[0].addr, vr.desc[0].len,
-				 vr.desc[0].flags, vr.avail->ring[0]);
-		}
-	}
-	mutex_unlock(&tctx->mlock);
-	if (++virtio_diag_stage < 3)
-		schedule_delayed_work(&virtio_diag_work,
-				      msecs_to_jiffies(5000));
 }
 
 static int trusty_call_notify(struct notifier_block *nb,
@@ -582,8 +522,6 @@ static int trusty_parse_device_descr(struct trusty_ctx *tctx,
 		return -ENODEV;
 	}
 
-	dev_info(tctx->dev, "QINDIAG rsc ver=%u num=%u sizeof=%zu\n",
-		 descr->ver, descr->num, sizeof(*descr));
 	if (descr->ver != RSC_DESCR_VER) {
 		dev_err(tctx->dev, "unexpected descr ver (0x%x)\n",
 			(int)descr->ver);
@@ -695,9 +633,6 @@ static int trusty_virtio_add_devices(struct trusty_ctx *tctx)
 	}
 
 	descr_sz = (size_t)ret;
-	dev_info(tctx->dev, "QINDIAG descr_sz=%zu\n", descr_sz);
-	print_hex_dump(KERN_INFO, "QINDIAG descr: ", DUMP_PREFIX_OFFSET,
-		       16, 1, descr_va, descr_sz < 256 ? descr_sz : 256, false);
 
 	mutex_lock(&tctx->mlock);
 
@@ -724,9 +659,6 @@ static int trusty_virtio_add_devices(struct trusty_ctx *tctx)
 		goto err_start_virtio;
 	}
 
-	dev_info(tctx->dev, "QINDIAG post-start status dump\n");
-	print_hex_dump(KERN_INFO, "QINDIAG post: ", DUMP_PREFIX_OFFSET,
-		       16, 1, descr_va, 64, false);
 	/* QIN: the rx buffers posted during tipc probe were kicked before the
 	 * secure side had started this vdev, so that notification was lost.
 	 * Kick every queue again now that virtio_start has been acked.
@@ -749,17 +681,16 @@ static int trusty_virtio_add_devices(struct trusty_ctx *tctx)
 							   &tvr->kick_nop);
 				else
 					atomic_set(&tvr->needs_kick, 1);
-				dev_info(tctx->dev,
-					 "QINDIAG rekick vdev=%d vq=%d api=%u\n",
-					 tvdev->notifyid, tvr->notifyid, api_ver);
 				trusty_vring_sync(tvr);
 				kret = trusty_std_call32(tctx->dev->parent,
 							SMC_SC_VDEV_KICK_VQ,
 							tvdev->notifyid,
 							tvr->notifyid, 0);
-				dev_info(tctx->dev,
-					 "QINDIAG directkick vdev=%d vq=%d ret=%d\n",
-					 tvdev->notifyid, tvr->notifyid, kret);
+				if (kret)
+					dev_err(tctx->dev,
+						"kick vdev=%d vq=%d failed: %d\n",
+						tvdev->notifyid, tvr->notifyid,
+						kret);
 			}
 		}
 		if (api_ver < TRUSTY_API_VERSION_SMP_NOP)
@@ -836,11 +767,6 @@ static int trusty_virtio_probe(struct platform_device *pdev)
 	INIT_DELAYED_WORK(&virtio_poll_work, virtio_poll_func);
 	schedule_delayed_work(&virtio_poll_work, msecs_to_jiffies(200));
 
-	virtio_diag_ctx = tctx;
-	virtio_diag_stage = 0;
-	INIT_DELAYED_WORK(&virtio_diag_work, virtio_diag_dump);
-	schedule_delayed_work(&virtio_diag_work, msecs_to_jiffies(3000));
-
 	dev_info(&pdev->dev, "initializing done\n");
 	return 0;
 
@@ -867,8 +793,6 @@ static int trusty_virtio_remove(struct platform_device *pdev)
 	/* remove virtio devices */
 	cancel_delayed_work_sync(&virtio_poll_work);
 	virtio_poll_ctx = NULL;
-	cancel_delayed_work_sync(&virtio_diag_work);
-	virtio_diag_ctx = NULL;
 	trusty_virtio_remove_devices(tctx);
 	cancel_work_sync(&tctx->kick_vqs);
 
