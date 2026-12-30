@@ -17,7 +17,7 @@
 
 #else	/* __ASSEMBLER__ */
 
-#ifdef CONFIG_LTO_CLANG
+#ifdef __clang__
 #define __LSE_PREAMBLE	".arch armv8-a+lse\n"
 #else
 __asm__(".arch_extension	lse");
