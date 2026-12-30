@@ -3,4 +3,4 @@
 	.balign 8
 	.global qin2pro_embedded_dtb
 qin2pro_embedded_dtb:
-	.incbin "/home/kevin/los/kernel/sprd/qin2pro/arch/arm64/kernel/qin2pro_merged.dtb"
+	.incbin "qin2pro_merged.dtb"
