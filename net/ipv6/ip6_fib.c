@@ -870,7 +870,7 @@ insert_above:
 }
 
 static void fib6_drop_pcpu_from(struct fib6_info *f6i,
-				const struct fib6_table *table)
+				struct fib6_table *table)
 {
 	int cpu;
 
