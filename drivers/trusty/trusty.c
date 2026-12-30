@@ -64,19 +64,24 @@ typedef struct {
 static ulong __smc(void *param)
 {
 	smc_param *p = (smc_param *)param;
-	unsigned long r0, r1, r2, r3;
-	struct arm_smccc_res res;
+	register ulong _r0 asm("x0") = p->r0;
+	register ulong _r1 asm("x1") = p->r1;
+	register ulong _r2 asm("x2") = p->r2;
+	register ulong _r3 asm("x3") = p->r3;
 
-	r0 = p->r0;
-	r1 = p->r1;
-	r2 = p->r2;
-	r3 = p->r3;
+	trace_smc_entry(p->r0, p->r1, p->r2, p->r3);
 
-	trace_smc_entry(r0, r1, r2, r3);
-	arm_smccc_smc(r0, r1, r2, r3, 0, 0, 0, 0, &res);
-	trace_smc_exit(r0, res.a0, 0, 0);
+	/* QIN: use the exact 4.4-era conduit (inline smc #0); the 2019
+	 * SPRD TOS was validated against this calling convention. */
+	asm volatile(
+		"smc #0"
+		: "=r" (_r0), "=r" (_r1), "=r" (_r2), "=r" (_r3)
+		: "r" (_r0), "r" (_r1), "r" (_r2), "r" (_r3)
+		: "x4", "x5", "x6", "x7", "x8", "x9", "x10",
+		  "x11", "x12", "x13", "x14", "x15", "x16", "x17");
 
-	return res.a0;
+	trace_smc_exit(p->r0, _r0, 0, 0);
+	return _r0;
 }
 
 static ulong smc(ulong r0, ulong r1, ulong r2, ulong r3, ulong fastcall)
