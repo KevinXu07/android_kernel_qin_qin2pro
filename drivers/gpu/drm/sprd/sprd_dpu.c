@@ -166,16 +166,16 @@ static int sprd_plane_prepare_fb(struct drm_plane *plane,
 	fb = new_state->fb;
 	dpu = crtc_to_dpu(new_state->crtc);
 
-	if (!dpu->ctx.is_inited) {
-		DRM_WARN("dpu has already powered off\n");
-		return 0;
-	}
-
 	for (i = 0; i < fb->format->num_planes; i++) {
 		obj = drm_gem_fb_get_obj(fb, i);
 		sprd_gem = to_sprd_gem_obj(obj);
-		if (sprd_gem->need_iommu)
+		if (!sprd_gem->need_iommu)
+			continue;
+		/* The IOMMU is off with the DPU: map in atomic_update instead. */
+		if (dpu->ctx.is_inited)
 			sprd_dpu_iommu_map(&dpu->dev, sprd_gem);
+		else
+			sprd_gem->map_pending++;
 	}
 
 	return 0;
@@ -197,16 +197,17 @@ static void sprd_plane_cleanup_fb(struct drm_plane *plane,
 	fb = old_state->fb;
 	dpu = crtc_to_dpu(old_state->crtc);
 
-	if (!dpu->ctx.is_inited) {
-		DRM_WARN("dpu has already powered off\n");
-		return;
-	}
-
 	for (i = 0; i < fb->format->num_planes; i++) {
 		obj = drm_gem_fb_get_obj(fb, i);
 		sprd_gem = to_sprd_gem_obj(obj);
-		if (sprd_gem->need_iommu)
+		if (!sprd_gem->need_iommu)
+			continue;
+		if (sprd_gem->map_pending)
+			sprd_gem->map_pending--;
+		else if (dpu->ctx.is_inited)
 			sprd_dpu_iommu_unmap(&dpu->dev, sprd_gem);
+		else
+			DRM_WARN("dpu has already powered off\n");
 	}
 
 	/*
@@ -293,6 +294,11 @@ static void sprd_plane_atomic_update(struct drm_plane *plane,
 	for (i = 0; i < layer->planes; i++) {
 		obj = drm_gem_fb_get_obj(fb, i);
 		sprd_gem = to_sprd_gem_obj(obj);
+		while (sprd_gem->map_pending) {
+			if (sprd_dpu_iommu_map(&dpu->dev, sprd_gem))
+				break;
+			sprd_gem->map_pending--;
+		}
 		layer->addr[i] = sprd_gem->dma_addr + fb->offsets[i];
 		layer->pitch[i] = fb->pitches[i];
 	}
