@@ -446,14 +446,10 @@ static int sprd_dsi_host_attach(struct mipi_dsi_host *host,
 	if (ret)
 		return ret;
 
-	DRM_ERROR("QINDBG attach: dsi=%p panel=%p conn.dev=%p inited=%d\n",
-		dsi, dsi->panel, dsi->connector.dev, dsi->fbdev_inited);
 	if (dsi->connector.dev && !dsi->fbdev_inited) {
 		dsi->fbdev_inited = 1;
-		DRM_ERROR("QINDBG fbdev init begin\n");
 		drm_fbdev_cma_init(dsi->connector.dev, 32,
 				   dsi->connector.dev->mode_config.num_connector);
-		DRM_ERROR("QINDBG fbdev init done\n");
 	}
 
 	lcd_node = dsi->panel->dev->of_node;
