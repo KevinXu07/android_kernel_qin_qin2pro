@@ -21,6 +21,7 @@
 #include <linux/mm.h>
 #include <linux/scatterlist.h>
 #include <linux/slab.h>
+#include <linux/string.h>
 #include <linux/vmalloc.h>
 #include "ion.h"
 
@@ -129,9 +130,17 @@ struct ion_heap *ion_carveout_heap_create(struct ion_platform_heap *heap_data)
 	page = pfn_to_page(PFN_DOWN(heap_data->base));
 	size = heap_data->size;
 
-	ret = ion_heap_pages_zero(page, size, pgprot_writecombine(PAGE_KERNEL));
-	if (ret)
-		return ERR_PTR(ret);
+	/*
+	 * QIN: the bootloader logo lies inside carveout_fb and is scanned out
+	 * until the first composed frame.  Clearing the heap here turned the
+	 * screen black for about ten seconds.  Buffers are zeroed on free.
+	 */
+	if (!heap_data->name || strcmp(heap_data->name, "carveout_fb")) {
+		ret = ion_heap_pages_zero(page, size,
+					  pgprot_writecombine(PAGE_KERNEL));
+		if (ret)
+			return ERR_PTR(ret);
+	}
 
 	carveout_heap = kzalloc(sizeof(*carveout_heap), GFP_KERNEL);
 	if (!carveout_heap)
