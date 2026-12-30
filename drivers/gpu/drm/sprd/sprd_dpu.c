@@ -190,7 +190,6 @@ static void sprd_plane_cleanup_fb(struct drm_plane *plane,
 	struct sprd_gem_obj *sprd_gem;
 	struct sprd_dpu *dpu;
 	int i;
-	static atomic_t logo2animation = { -1 };
 
 	if ((curr_state->fb == old_state->fb) || !old_state->fb)
 		return;
@@ -210,14 +209,12 @@ static void sprd_plane_cleanup_fb(struct drm_plane *plane,
 			sprd_dpu_iommu_unmap(&dpu->dev, sprd_gem);
 	}
 
-	if (unlikely(atomic_inc_not_zero(&logo2animation)) &&
-		dpu->ctx.logo_addr) {
-		DRM_INFO("free logo memory addr:0x%lx size:0x%lx\n",
-			dpu->ctx.logo_addr, dpu->ctx.logo_size);
-		free_reserved_area(phys_to_virt(dpu->ctx.logo_addr),
-			phys_to_virt(dpu->ctx.logo_addr + dpu->ctx.logo_size),
-			-1, "logo");
-	}
+	/*
+	 * QIN: do not hand the boot logo memory back to the page allocator.
+	 * On this board it lies inside the carveout_fb ION heap, whose third
+	 * full-screen buffer starts exactly at the logo, so freed pages were
+	 * overwritten with pixels as soon as that buffer was used.
+	 */
 }
 
 static int sprd_plane_atomic_check(struct drm_plane *plane,
