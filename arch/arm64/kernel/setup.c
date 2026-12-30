@@ -85,11 +85,16 @@ static char qin2pro_bootargs[2048] __initdata;
 #define QIN2PRO_NUM_ONES	0xA8000UL
 #define QIN2PRO_NUM_STRIDE	0x4000
 #define QIN2PRO_NUM_THICK	0x2000
+/* Set to 1 to paint boot progress stripes over the bootloader logo. */
+#define QIN2PRO_FB_MARKS	0
 
 static void __init qin2pro_fb_fill(unsigned long off, unsigned int len,
 				   unsigned char v, int use_early)
 {
 	void *p;
+
+	if (!QIN2PRO_FB_MARKS)
+		return;
 
 	if (use_early)
 		p = early_memremap(QIN2PRO_FB_PHYS + off, len);
@@ -638,9 +643,13 @@ __initcall(register_kernel_offset_dumper);
 
 static int __init qin2pro_fb_late(void)
 {
-	void *fb = memremap(QIN2PRO_FB_PHYS + 29 * QIN2PRO_FB_PITCH,
-			    QIN2PRO_FB_FILL, MEMREMAP_WB);
+	void *fb;
 
+	if (!QIN2PRO_FB_MARKS)
+		return 0;
+
+	fb = memremap(QIN2PRO_FB_PHYS + 29 * QIN2PRO_FB_PITCH,
+		      QIN2PRO_FB_FILL, MEMREMAP_WB);
 	if (fb) {
 		memset(fb, 0x2f, QIN2PRO_FB_FILL);
 		__flush_dcache_area(fb, QIN2PRO_FB_FILL);
