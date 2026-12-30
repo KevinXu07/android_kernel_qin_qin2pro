@@ -29,6 +29,7 @@
 #include <uapi/linux/psci.h>
 
 #include <asm/cpuidle.h>
+#include <asm/proc-fns.h>
 #include <asm/cputype.h>
 #include <asm/system_misc.h>
 #include <asm/smp_plat.h>
@@ -155,11 +156,12 @@ static u32 psci_get_version(void)
 bool psci_tos_resident_on(int cpu)
 {
 	/*
-	 * To diff the three case of no trusty, trusty can down,
-	 * trusty can't down. invert the return values of
-	 * psci_tos_resident_on() and trusty
+	 * QIN: the 2019 secure OS answers 0 when the CPU may go down and a
+	 * negative value when it must stay up, and the stock 4.4 kernel only
+	 * tests the sign.  Treating 0 as "resident" refused core_pd on every
+	 * CPU but the resident one, and the idle loop then spun on -EPERM.
 	 */
-	return !invoke_psci_fn(SMC_FC_CPU_CAN_DOWN, cpu, 0, 0);
+	return (int)invoke_psci_fn(SMC_FC_CPU_CAN_DOWN, cpu, 0, 0) < 0;
 }
 
 static int psci_cpu_suspend(u32 state, unsigned long entry_point)
@@ -170,8 +172,11 @@ static int psci_cpu_suspend(u32 state, unsigned long entry_point)
 	u32 cpu_id;
 
 	cpu_id = smp_processor_id();
-	if (psci_tos_resident_on(cpu_id))
+	if (psci_tos_resident_on(cpu_id)) {
+		/* Wait here, or the idle loop retries at once and spins. */
+		cpu_do_idle();
 		return -EPERM;
+	}
 
 	fn = psci_function_id[PSCI_FN_CPU_SUSPEND];
 	err = invoke_psci_fn(fn, state, entry_point, 0);
