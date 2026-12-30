@@ -29,6 +29,8 @@
 #include <linux/compat.h>
 #include <linux/of.h>
 #include <linux/of_device.h>
+#include <linux/of_gpio.h>
+#include <linux/gpio.h>
 #include <linux/acpi.h>
 
 #include <linux/spi/spi.h>
@@ -725,6 +727,7 @@ static int spidev_probe(struct spi_device *spi)
 	struct spidev_data	*spidev;
 	int			status;
 	unsigned long		minor;
+	int			en_gpio;
 
 	/*
 	 * spidev should never be referenced in DT without a specific
@@ -736,6 +739,13 @@ static int spidev_probe(struct spi_device *spi)
 	     "%pOF: buggy DT: spidev listed directly in DT\n", spi->dev.of_node);
 
 	spidev_probe_acpi(spi);
+
+	/* Stock Qin driver: the IR LED switch is driven high once at probe. */
+	en_gpio = of_get_named_gpio(spi->dev.of_node, "en_gpio", 0);
+	if (gpio_is_valid(en_gpio) &&
+	    devm_gpio_request_one(&spi->dev, en_gpio, GPIOF_OUT_INIT_HIGH,
+				  "ir_en_gpio"))
+		dev_warn(&spi->dev, "request ir en gpio %d failed\n", en_gpio);
 
 	/* Allocate driver data */
 	spidev = kzalloc(sizeof(*spidev), GFP_KERNEL);
