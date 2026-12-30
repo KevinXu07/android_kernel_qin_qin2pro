@@ -1053,7 +1053,6 @@ static inline void mark_readonly(void)
 }
 #endif
 
-#define QIN_FB_PHYS	0x9d654000UL
 #define QIN_P11_BASE	(1UL * 1024 * 1024)
 #define QIN_WIN		(256 * 1024)
 #define QIN_BUFSZ	(240 * 1024)
@@ -1161,27 +1160,6 @@ static void qin_wd_early_nodes(void)
 	qin_wd_early_nodes_done = 1;
 }
 
-static void qin_wd_heartbeat(unsigned int tick)
-{
-	void *p = memremap(QIN_FB_PHYS + 0x54000, 0x2000, MEMREMAP_WB);
-
-	if (!p)
-		return;
-	memset(p, 0, 0x2000);
-	memset(p, 0xf0, 64 * (tick & 63));
-	__flush_dcache_area(p, 0x2000);
-	memunmap(p);
-}
-static void qin_wd_fb_alert(void)
-{
-	void *p = memremap(QIN_FB_PHYS + 0x58000, 9 * 0x4000, MEMREMAP_WB);
-	if (p) {
-		memset(p, 0xff, 9 * 0x4000);
-		memunmap(p);
-	}
-}
-
-
 static struct file *qin_misc_file;
 
 /* call in process context only; keeps a ready handle for panic-time use */
@@ -1198,16 +1176,8 @@ static void qin_wd_open_misc(void)
 		qin_wd_early_nodes();
 		f = filp_open("/dev/qinp4", O_WRONLY | O_SYNC | O_LARGEFILE, 0);
 	}
-	if (!IS_ERR(f)) {
-		void *p;
+	if (!IS_ERR(f))
 		qin_misc_file = f;
-		p = memremap(QIN_FB_PHYS + 0x5c000, 0x4000, MEMREMAP_WB);
-		if (p) {
-			memset(p, 0xff, 0x4000);
-			__flush_dcache_area(p, 0x4000);
-			memunmap(p);
-		}
-	}
 }
 
 static void qin_wd_write_bcb(void)
@@ -1263,7 +1233,6 @@ static int qin_wd_thread(void *unused)
 
 	for (tick = 1; tick <= 2400; tick++) {
 		msleep(300);
-		qin_wd_heartbeat(tick);
 		qin_wd_open_misc();
 		qin_wd_write_bcb();
 		/* userspace signals boot-done by creating /dev/qin_boot_ok */
