@@ -23,7 +23,8 @@
 		key-volumeup {
 			wakeup-source;
 			debounce-interval = <0x02>;
-			gpios = <0x3b 0x0a 0x00>;
+			/* The stock board routes volume-up to AP GPIO 124. */
+			gpios = <0xd9 0x7c 0x01>;
 			linux,code = <0x73>;
 			label = "Volume Up Key";
 		};
@@ -31,9 +32,20 @@
 		key-volumedown {
 			wakeup-source;
 			debounce-interval = <0x02>;
-			gpios = <0xd9 0x7c 0x01>;
+			/* The stock board routes volume-down to AP GPIO 76. */
+			gpios = <0xd9 0x4c 0x01>;
 			linux,code = <0x72>;
 			label = "Volume Down Key";
+		};
+
+		key-voice {
+			wakeup-source;
+			debounce-interval = <0x02>;
+			/* Physical AI/assistant key on the AON EIC input. */
+			gpios = <0xd1 0x0f 0x01>;
+			/* Keep the stock Linux key code; the device keylayout maps it to ASSIST. */
+			linux,code = <0xd5>;
+			label = "Voice Key";
 		};
 	};
 
@@ -90,13 +102,13 @@
 		charge-sdp-current-microamp = <0x7a120 0x7a120>;
 		resistance-temp-table = <0x14 0x64 0x0a 0xf3 0xfffffff6 0x1d4>;
 		capacity-temp-table = <0x19 0x64 0x0a 0x61 0xfffffff6 0x3c>;
-		ocv-capacity-table-0 = <0x421210 0x64 0x40d5a8 0x5f 0x3feb48 0x5a 0x3f1088 0x55 0x3e4568 0x50 0x3d8dd0 0x4b 0x3ce5d8 0x46 0x3c5168 0x41 0x3ba970 0x3c 0x3afd90 0x37 0x3a8860 0x32 0x3a2e88 0x2d 0x39e838 0x28 0x39b570 0x23 0x399630 0x1e 0x397308 0x19 0x393870 0x14 0x38dab0 0x0f 0x384258 0x0a 0x37d110 0x05 0x33e140 0x00>;
+		ocv-capacity-table-0 = <0x428b28 0x64 0x418d40 0x5f 0x40aab0 0x5a 0x3fcff0 0x55 0x3f00e8 0x50 0x3e39b0 0x4b 0x3d7e30 0x46 0x3cbae0 0x41 0x3c1ab8 0x3c 0x3b5768 0x37 0x3acac8 0x32 0x3a6538 0x2d 0x3a1718 0x28 0x39d4b0 0x23 0x399e00 0x1e 0x396368 0x19 0x391548 0x14 0x38b788 0xf 0x384258 0xa 0x381b48 0x5 0x33e140 0x0>;
 		ocv-capacity-celsius = <0x14>;
 		voltage-min-design-microvolt = <0x34a490>;
-		factory-internal-resistance-micro-ohms = <0x4e200>;
+		factory-internal-resistance-micro-ohms = <0x449a8>;
 		constant_charge_voltage_max_microvolt = <0x426030>;
 		charge-term-current-microamp = <0x1d4c0>;
-		charge-full-design-microamp-hours = <0x2a6b60>;
+		charge-full-design-microamp-hours = <0x208050>;
 		compatible = "simple-battery";
 	};
 
@@ -118,7 +130,16 @@
 		compatible = "pwm-backlight";
 	};
 
+	aw3641@0 {
+		status = "okay";
+		flash-en-gpios = <0xd9 0x49 0x00>;
+		flash-torch-en-gpios = <0xd9 0x48 0x00>;
+		flash-ic = "3641";
+		compatible = "sprd,flash-wd3124da";
+	};
+
 	fingerprint@0 {
+		status = "disabled";
 		fpint-gpios = <0xd9 0x82 0x00>;
 		compatible = "microarray,afs121";
 	};
@@ -259,7 +280,6 @@
 			};
 		};
 
-
 		lcd_rm67191_edo_mipi_fhd {
 			phandle = <0x190>;
 			sprd,dsi-work-mode = <0x01>;
@@ -282,7 +302,7 @@
 
 				timing0 {
 					phandle = <0x191>;
-					clock-frequency = <0x03fcae40>;
+					clock-frequency = <0x3fcae40>;
 					hactive = <0x240>;
 					vactive = <0x5a0>;
 					hback-porch = <0x19>;
@@ -616,7 +636,9 @@
 					reg = <0x20>;
 					compatible = "sprd,sensor-main";
 					host = "dcam0";
+
 					port {
+
 						endpoint {
 							remote-endpoint = <0x301>;
 							phandle = <0x305>;
@@ -654,7 +676,9 @@
 					reg = <0x2a>;
 					compatible = "sprd,sensor-sub2";
 					host = "dcam2";
+
 					port {
+
 						endpoint {
 							remote-endpoint = <0x304>;
 							phandle = <0x308>;
@@ -678,7 +702,9 @@
 					reg = <0x6c>;
 					compatible = "sprd,sensor-main2";
 					host = "dcam1";
+
 					port {
+
 						endpoint {
 							remote-endpoint = <0x303>;
 							phandle = <0x307>;
@@ -701,7 +727,9 @@
 					reg = <0x20>;
 					compatible = "sprd,sensor-sub";
 					host = "dcam0";
+
 					port {
+
 						endpoint {
 							remote-endpoint = <0x302>;
 							phandle = <0x306>;
@@ -710,6 +738,7 @@
 				};
 
 				flash-ic@63 {
+					status = "disabled";
 					phandle = <0x16b>;
 					flash-sync-gpios = <0xd9 0x8d 0x00>;
 					flash-en-gpios = <0xd9 0x4c 0x00>;
@@ -762,7 +791,6 @@
 				adaptive-touchscreen@38 {
 					touchscreen-size-x = <0x240>;
 					touchscreen-size-y = <0x5a0>;
-					virtualkeys = <0x244 0x3c 0x528 0x3c 0x2d 0xac 0x168 0x528 0x3c 0x2d 0x9e 0x258 0x528 0x3c 0x2d>;
 					controller = "focaltech,FT5436";
 					gpios = <0xd9 0x91 0x00 0xd9 0x90 0x00>;
 					reg = <0x38>;
@@ -788,7 +816,6 @@
 				syscons = <0x0b 0x04 0x1000>;
 				clocks = <0x08 0x0b 0x09 0x12 0x0a>;
 				phandle = <0xc7>;
-
 
 				charger@6a {
 					phandle = <0x16a>;
@@ -823,10 +850,17 @@
 				interrupts = <0x00 0x08 0x04>;
 				#address-cells = <0x01>;
 				#size-cells = <0x00>;
-				status = "disabled";
+				status = "okay";
 				clock-names = "enable\0spi\0source";
 				clocks = <0x08 0x05 0x09 0x16 0x06 0x03>;
 				phandle = <0xc9>;
+
+				ir@0 {
+					compatible = "sprd,consumer-ir";
+					reg = <0x00>;
+					spi-max-frequency = <0x124f800>;
+					en_gpio = <0xd9 0x07 0x01>;
+				};
 			};
 
 			spi@70c00000 {
@@ -835,16 +869,10 @@
 				interrupts = <0x00 0x09 0x04>;
 				#address-cells = <0x01>;
 				#size-cells = <0x00>;
-				status = "okay";
+				status = "disabled";
 				clock-names = "enable\0spi\0source";
 				clocks = <0x08 0x06 0x09 0x17 0x06 0x03>;
 				phandle = <0xca>;
-
-				silead-fp@0 {
-					compatible = "sprd,silead-fp-ir";
-					reg = <0x00>;
-					spi-max-frequency = <24000000>;
-				};
 			};
 
 			i2s@70d00000 {
@@ -897,11 +925,23 @@
 				clock-frequency = <0x186a0>;
 				#address-cells = <0x01>;
 				#size-cells = <0x00>;
-				status = "disabled";
+				status = "okay";
 				syscon-names = "i2c_rst";
 				syscons = <0x0b 0x04 0x100000>;
 				clocks = <0x08 0x13 0x09 0x13 0x0a>;
 				phandle = <0xcc>;
+
+				aw87339_receiver@58 {
+					compatible = "awinic,aw87339_pa_receiver";
+					reg = <0x58>;
+					reset-gpio = <0xd9 0x21 0x00>;
+				};
+
+				aw87339@59 {
+					compatible = "awinic,aw87339_pa";
+					reg = <0x59>;
+					reset-gpio = <0xd9 0x09 0x00>;
+				};
 			};
 
 			i2c@71600000 {
@@ -1599,7 +1639,7 @@
 			};
 
 			watchdog@40310000 {
-				compatible = "sprd,wdt-r2p0-fiq-sharkl3";
+				compatible = "sprd,sharkl3-wdt";
 				reg = <0x40310000 0x1000>;
 				interrupts = <0x00 0x7c 0x04>;
 				timeout-sec = <0x1e>;
@@ -2294,7 +2334,9 @@
 				sprd,csi = <0x101>;
 				status = "okay";
 				phandle = <0xfb>;
+
 				port {
+
 					endpoint {
 						remote-endpoint = <0x305>;
 						phandle = <0x301>;
@@ -2318,7 +2360,9 @@
 				sprd,csi = <0x102>;
 				status = "okay";
 				phandle = <0xfd>;
+
 				port {
+
 					endpoint {
 						remote-endpoint = <0x307>;
 						phandle = <0x303>;
@@ -2333,7 +2377,9 @@
 				sprd,csi = <0x101>;
 				status = "okay";
 				phandle = <0xfe>;
+
 				port {
+
 					endpoint {
 						remote-endpoint = <0x306>;
 						phandle = <0x302>;
@@ -2348,7 +2394,9 @@
 				sprd,csi = <0x103>;
 				status = "okay";
 				phandle = <0xff>;
+
 				port {
+
 					endpoint {
 						remote-endpoint = <0x308>;
 						phandle = <0x304>;
@@ -3737,11 +3785,51 @@
 		scproc@f000 {
 			sprd,decoup = "cproc-use-decoup";
 			sprd,name = "cptl";
+			ranges = <0x2800000 0x00 0x8be00000 0xf00000 0x27d0000 0x00 0x8bdd0000 0x800 0x600000 0x00 0x89c00000 0x100000 0x4420000 0x00 0x8da20000 0x100000 0x4520000 0x00 0x8db20000 0x120000 0x20000 0x00 0x89620000 0x5e0000 0x8c0000 0x00 0x89ec0000 0xc00000>;
+			sprd,iram-data = <0xee110f10 0xe3c00005 0xe3c00a01 0xf57ff04f 0xee010f10 0xf57ff06f 0xee110f30 0xe3800802 0xe3800801 0xe3c00902 0xee010f30 0xf57ff04f 0xe3a00000 0xee070f15 0xee0f0f15 0xee060f12 0xf57ff06f 0xe3a01102 0xee061f11 0xe3a0103d 0xee061f51 0xe3a01fc2 0xee061f91 0xe3a01001 0xee061f12 0xf57ff06f 0xee060f11 0xe3a0103d 0xee061f51 0xe3a01e31 0xee061f91 0xe3a01002 0xee061f12 0xf57ff06f 0xee060f11 0xe3a01017 0xee061f51 0xe3a01fc2 0xee061f91 0xee110f30 0xe3c0090e 0xee010f30 0xee110f10 0xe3800001 0xf57ff04f 0xee010f10 0xf57ff06f 0xe51ff004 0x8be00600>;
+			sprd,iram-dsize = <0x31>;
+			#address-cells = <0x01>;
+			#size-cells = <0x01>;
 			syscons = <0x07 0x48 0x2000000 0x07 0xcc 0x40000 0x02 0x284 0x400 0x07 0xb0 0x02 0x02 0xff 0x00 0x02 0x130 0x30000>;
 			syscon-names = "shutdown\0deepsleep\0corereset\0sysreset\0getstatus\0dspreset";
-			reg = <0x00 0xf000 0x00 0x1000>;
+			reg = <0x00 0xf000 0x00 0x1000 0x00 0x89600000 0x00 0x5850000 0x00 0x8dcd72cc 0x00 0x400>;
 			interrupts = <0x00 0x53 0x00>;
 			phandle = <0x11a>;
+
+			ldsp@8c0000 {
+				cproc,name = "ldsp";
+				reg = <0x8c0000 0xc00000>;
+			};
+
+			gdsp@20000 {
+				cproc,name = "gdsp";
+				reg = <0x20000 0x5e0000>;
+			};
+
+			runnv@4520000 {
+				cproc,name = "runnv";
+				reg = <0x4520000 0x120000>;
+			};
+
+			fixnv@4420000 {
+				cproc,name = "fixnv";
+				reg = <0x4420000 0x100000>;
+			};
+
+			deltanv@600000 {
+				cproc,name = "deltanv";
+				reg = <0x600000 0x100000>;
+			};
+
+			cpcmdline@27d0000 {
+				cproc,name = "cpcmdline";
+				reg = <0x27d0000 0x800>;
+			};
+
+			modem@2800000 {
+				cproc,name = "modem";
+				reg = <0x2800000 0xf00000>;
+			};
 		};
 	};
 
@@ -4006,14 +4094,18 @@
 	};
 
 	sound@0 {
-		compatible = "sprd,vbc-r1p0v3-codec-sc2721";
+		compatible = "sprd,vbc-r1p0v3-codec-sc2721\0sprd,vbc-r1p0v3-codec-sc2731";
 		status = "okay";
 		sprd-audio-card,name = "sprdphone";
+		sprd-audio-card,widgets = "Headphone\0inter HP PA";
 		sprd-audio-card,routing = "HPMIC Pin\0HP Mic Jack\0MIC Pin\0Mic Jack\0MIC2 Pin\0Aux Mic Jack\0HeadPhone Jack\0HP Pin\0Ext Spk\0HP Pin\0Ext Spk1\0HP Pin\0Ext Spk\0SPK Pin\0Ext Spk1\0SPK Pin\0Ext Ear\0EAR Pin\0Ext Ear\0SPK Pin\0Ext Ear\0HP Pin\0DMIC\0DMic Jack\0DMIC1\0DMic1 Jack\0Aud input\0AD Clk\0Aud input1\0AD Clk\0Aud input\0Digital ADCL Switch\0Aud input\0Digital ADCR Switch\0Aud input1\0Digital ADC1L Switch\0Aud input1\0Digital ADC1R Switch";
 		sprd-audio-card,headset = <0xa7>;
 		sprd-audio-card,fm-open-src = <0x01>;
 		sprd-audio-card,fm-hw-rate = <0x7d00>;
 		sprd-audio-card,codec-replace-adc-rate = <0xbb80>;
+		sprd,spk-ext-pa-info = <0x00 0x00 0x05 0x00 0x00 0x00 0x05 0x00 0x02 0x02 0x05 0x02>;
+		sprd,spk-ext-pa-gpio = <0xd9 0x0f 0x00 0xd9 0x10 0x00 0xd9 0x10 0x00>;
+		sprd,spk-ext-pa-names = "ext_spk_r\0ext_spk_l";
 		phandle = <0x12b>;
 
 		sprd-audio-card,dai-link@0 {
@@ -4132,7 +4224,7 @@
 
 	memory {
 		device_type = "memory";
-		reg = <0x00 0x80000000 0x00 0x80000000>;
+		reg = <0x00 0x80000000 0x00 0x7ffc0000>;
 		phandle = <0x12d>;
 	};
 
@@ -4370,7 +4462,7 @@
 	chosen {
 		bootargs_ext = "androidboot.hardware=s9863a1h10 androidboot.dtbo_idx=0";
 		stdout-path = "/soc/ap-apb/serial@70100000";
-		bootargs = "loglevel=3 init=/init root=/dev/mmcblk0p30 rootfstype=ext4 ro rootwait androidboot.hardware=s9863a1h10 androidboot.dtbo_idx=0 swiotlb=1 androidboot.selinux=permissive androidboot.serialno=Qin2Pro1911010597 androidboot.verifiedbootstate=orange androidboot.flash.locked=0 panic=10 log_buf_len=4M lcd_id=ID67191 lcd_name=lcd_rm67191_edo_mipi_fhd lcd_base=9d654000 lcd_size=1440x576 pixel_clock=67000000 modem=lte";
+		bootargs = "loglevel=3 init=/init root=/dev/mmcblk0p30 rootfstype=ext4 ro rootwait androidboot.hardware=s9863a1h10 androidboot.dtbo_idx=0 swiotlb=1 androidboot.selinux=permissive androidboot.serialno=Qin2Pro1911010597 androidboot.verifiedbootstate=orange androidboot.flash.locked=0 panic=10 log_buf_len=4M lcd_id=ID67191 lcd_name=lcd_rm67191_edo_mipi_fhd lcd_base=9d654000 lcd_size=1440x576 pixel_clock=67000000 modem=shutdown";
 		phandle = <0x13a>;
 	};
 
@@ -4415,11 +4507,6 @@
 			phandle = <0xa3>;
 		};
 
-		iq-mem@98100000 {
-			compatible = "sprd,iq-mem";
-			reg = <0x00 0x98100000 0x00 0x4000000>;
-			phandle = <0xb7>;
-		};
 
 		sipc-mem@87800000 {
 			reg = <0x00 0x87800000 0x00 0x800000>;
@@ -4427,18 +4514,26 @@
 		};
 
 		cp-modem@89600000 {
-			reg = <0x00 0x89600000 0x00 0x3e80000>;
+			reg = <0x00 0x89600000 0x00 0x5850000>;
 			phandle = <0x13d>;
 		};
 
 		sml-mem@94000000 {
-			reg = <0x00 0x94000000 0x00 0x40000>;
+			reg = <0x00 0x94000000 0x00 0x20000>;
 			phandle = <0x13e>;
 		};
 
-		tos-mem@94040000 {
-			reg = <0x00 0x94040000 0x00 0x1fc0000>;
+		tos-mem@94020000 {
+			reg = <0x00 0x94020000 0x00 0x1fe0000>;
 			phandle = <0x13f>;
+		};
+
+		sh-mem@96000000 {
+			reg = <0x00 0x96000000 0x00 0x100000>;
+		};
+
+		camera@9c600000 {
+			reg = <0x00 0x9c600000 0x00 0xa00000>;
 		};
 
 		ramoops@877c0000 {
@@ -4453,7 +4548,7 @@
 
 	sprd-iq {
 		compatible = "sprd,iq";
-		sprd,region = <0xb7>;
+		status = "disabled";
 		sprd,mapping-offs = <0x00>;
 	};
 
@@ -4869,11 +4964,10 @@
 		reserved_memory = "/reserved-memory";
 		wcn_reserved = "/reserved-memory/wcn-mem@88000000";
 		gnss_reserved = "/reserved-memory/gnss-mem@88300000";
-		iq_reserved = "/reserved-memory/iq-mem@98100000";
 		smem_reserved = "/reserved-memory/sipc-mem@87800000";
 		cp_reserved = "/reserved-memory/cp-modem@89600000";
 		sml_reserved = "/reserved-memory/sml-mem@94000000";
-		tos_reserved = "/reserved-memory/tos-mem@94040000";
+		tos_reserved = "/reserved-memory/tos-mem@94020000";
 		pstore_reserved = "/reserved-memory/ramoops@877c0000";
 		autotest = "/autotest";
 		extcon_gpio = "/extcon-gpio";
