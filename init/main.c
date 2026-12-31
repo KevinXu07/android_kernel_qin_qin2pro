@@ -1043,27 +1043,19 @@ static inline void mark_readonly(void)
 /*
  * Boot watchdog: until userspace reports a finished boot, keep a
  * boot-recovery command in misc (p4) so a failed boot ends in recovery.
- * Create the block-dev node directly in the rootfs so this works even
- * before devtmpfs is mounted.
+ * Create the block-dev node directly so this works even before ueventd has
+ * made the nodes. First stage init mounts a tmpfs on /dev, which hides a node
+ * made before, so this runs again on every attempt.
  */
-static int qin_wd_early_nodes_done;
-
 static void qin_wd_early_nodes(void)
 {
-	mm_segment_t old;
+	mm_segment_t old = get_fs();
 
-	if (qin_wd_early_nodes_done)
-		return;
-	old = get_fs();
 	set_fs(KERNEL_DS);
-	if (sys_mkdir("/dev", 0755) && sys_mkdir("/dev", 0755)) {
-		/* keep retrying; rootfs may not be ready yet */
-		set_fs(old);
-		return;
-	}
+	/* both fail harmlessly if the name exists */
+	sys_mkdir("/dev", 0755);
 	sys_mknod("/dev/qinp4", S_IFBLK | 0600, new_decode_dev(MKDEV(179, 4)));
 	set_fs(old);
-	qin_wd_early_nodes_done = 1;
 }
 
 static struct file *qin_misc_file;
