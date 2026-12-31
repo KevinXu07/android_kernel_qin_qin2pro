@@ -304,7 +304,12 @@
 
 				timing0 {
 					phandle = <0x191>;
-					clock-frequency = <0x3fcae40>;
+					/*
+					 * The DPU can only divide 128, 153.6 or 192 MHz. The stock
+					 * 66.891 MHz became 64 MHz without notice, so Android was
+					 * told 60.47 Hz while the panel ran at 57.86 Hz.
+					 */
+					clock-frequency = <64000000>;
 					hactive = <0x240>;
 					vactive = <0x5a0>;
 					hback-porch = <0x19>;
