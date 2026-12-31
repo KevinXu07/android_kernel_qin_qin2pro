@@ -17,6 +17,7 @@
 #include <linux/proc_fs.h>
 #include <linux/binfmts.h>
 #include <linux/kernel.h>
+#include <linux/kmsg_dump.h>
 #include <linux/syscalls.h>
 #include <linux/stackprotector.h>
 #include <linux/string.h>
@@ -66,6 +67,8 @@
 #include <linux/reboot.h>
 #include <linux/sched.h>
 #include <linux/sched/init.h>
+#include <linux/sched/debug.h>
+#include <linux/sched/signal.h>
 #include <linux/signal.h>
 #include <linux/idr.h>
 #include <linux/kgdb.h>
@@ -1125,11 +1128,41 @@ static int __init qin_panic_reg(void)
 }
 early_initcall(qin_panic_reg);
 
+/* seconds until a start counts as failed, qin_wd_secs= on the command line */
+static unsigned int qin_wd_secs = 720;
+
+static int __init qin_wd_setup(char *str)
+{
+	return kstrtouint(str, 0, &qin_wd_secs) == 0;
+}
+__setup("qin_wd_secs=", qin_wd_setup);
+
+/*
+ * Leave the reason of a failed start for recovery to read: the whole log goes
+ * to /sys/fs/pstore/dmesg-ramoops-0, whatever the log level is. It ends with
+ * the place where every process stands.
+ */
+static void qin_wd_report(void)
+{
+	struct task_struct *g, *p;
+
+	pr_emerg("qin_wd: not started after %u s, restarting into recovery\n",
+		 qin_wd_secs);
+	rcu_read_lock();
+	for_each_process_thread(g, p) {
+		if (p->mm || (p->state & TASK_UNINTERRUPTIBLE &&
+			      !(p->state & TASK_NOLOAD)))
+			sched_show_task(p);
+	}
+	rcu_read_unlock();
+	kmsg_dump(KMSG_DUMP_OOPS);
+}
+
 static int qin_wd_thread(void *unused)
 {
 	unsigned int tick = 0;
 
-	for (tick = 1; tick <= 2400; tick++) {
+	for (tick = 1; tick <= qin_wd_secs * 10 / 3; tick++) {
 		msleep(300);
 		qin_wd_open_misc();
 		qin_wd_write_bcb();
@@ -1143,7 +1176,8 @@ static int qin_wd_thread(void *unused)
 			return 0;
 		}
 	}
-	/* ~12min without boot-done: BCB already in place; restart */
+	/* BCB already in place */
+	qin_wd_report();
 	emergency_restart();
 
 	return 0;
