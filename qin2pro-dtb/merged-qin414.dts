@@ -308,8 +308,10 @@
 					 * The DPU can only divide 128, 153.6 or 192 MHz. The stock
 					 * 66.891 MHz became 64 MHz without notice, so Android was
 					 * told 60.47 Hz while the panel ran at 57.86 Hz.
-					 * 64 MHz / (660 * 1616) = 60.006 Hz; the stock front
-					 * porch of 180 lines made it 57.86 Hz.
+					 * 64 MHz / (660 * 1617) = 59.97 Hz; the stock front
+					 * porch of 180 lines made it 57.86 Hz. Stay below 60:
+					 * battery saver limits Android to 60.00 Hz and halves
+					 * anything faster, 60.006 Hz (120 lines) included.
 					 */
 					clock-frequency = <64000000>;
 					hactive = <0x240>;
@@ -317,7 +319,7 @@
 					hback-porch = <0x19>;
 					hfront-porch = <0x2d>;
 					vback-porch = <0x32>;
-					vfront-porch = <120>;
+					vfront-porch = <121>;
 					hsync-len = <0x0e>;
 					vsync-len = <0x06>;
 				};
