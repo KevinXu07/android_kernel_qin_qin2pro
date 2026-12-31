@@ -600,9 +600,10 @@ static struct drm_plane *sprd_plane_init(struct drm_device *drm,
 		err = drm_universal_plane_init(drm, &p->plane, 1,
 					       &sprd_plane_funcs, cap.fmts_ptr,
 					       cap.fmts_cnt, NULL,
+					       i ? DRM_PLANE_TYPE_OVERLAY :
 					       DRM_PLANE_TYPE_PRIMARY, NULL);
 		if (err) {
-			DRM_ERROR("fail to init primary plane\n");
+			DRM_ERROR("fail to init plane %d\n", i);
 			return ERR_PTR(err);
 		}
 
