@@ -17,6 +17,7 @@
 #include <linux/smp.h>
 #include <linux/cpu.h>
 #include <linux/sched.h>
+#include <linux/sched/clock.h>
 #include <linux/sched/idle.h>
 #include <linux/hypervisor.h>
 
@@ -103,14 +104,54 @@ void __init call_function_init(void)
  * previous function call. For multi-cpu calls its even more interesting
  * as we'll have to ensure no other cpu is observing our csd.
  */
-static __always_inline void csd_lock_wait(call_single_data_t *csd)
+#define CSD_WAIT_REPORT_NS	(2ULL * NSEC_PER_SEC)
+
+/*
+ * Nothing sends the request again if a CPU misses it: the queue of that CPU
+ * is not empty any more, so later callers send no interrupt either and all of
+ * them wait forever with preemption off. Say which CPU does not answer and
+ * interrupt it once more. Newer kernels do the same.
+ */
+static noinline void csd_wait_report(call_single_data_t *csd, int cpu, u64 ns)
 {
-	smp_cond_load_acquire(&csd->flags, !(VAL & CSD_FLAG_LOCK));
+	if (cpu < 0) {
+		pr_alert("CPU%d has waited %llu ms for a request (%pS)\n",
+			 smp_processor_id(), div_u64(ns, NSEC_PER_MSEC),
+			 csd->func);
+		return;
+	}
+	pr_alert("CPU%d has waited %llu ms for CPU%d (%pS), online %d, asking again\n",
+		 smp_processor_id(), div_u64(ns, NSEC_PER_MSEC), cpu,
+		 csd->func, cpu_online(cpu));
+	if (cpu_online(cpu))
+		arch_send_call_function_single_ipi(cpu);
 }
 
-static __always_inline void csd_lock(call_single_data_t *csd)
+/* @cpu is the CPU that has to answer, or -1 if it is not known */
+static __always_inline void csd_lock_wait(call_single_data_t *csd, int cpu)
 {
-	csd_lock_wait(csd);
+	u64 start = 0, now, next = CSD_WAIT_REPORT_NS;
+	unsigned int val;
+
+	for (;;) {
+		val = smp_load_acquire(&csd->flags);
+		if (likely(!(val & CSD_FLAG_LOCK)))
+			break;
+		/* the event stream of the timer also ends this wait */
+		__cmpwait_relaxed(&csd->flags, val);
+		now = local_clock();
+		if (!start) {
+			start = now;
+		} else if (unlikely(now - start > next)) {
+			csd_wait_report(csd, cpu, now - start);
+			next = now - start + CSD_WAIT_REPORT_NS;
+		}
+	}
+}
+
+static __always_inline void csd_lock(call_single_data_t *csd, int cpu)
+{
+	csd_lock_wait(csd, cpu);
 	csd->flags |= CSD_FLAG_LOCK;
 
 	/*
@@ -293,13 +334,13 @@ int smp_call_function_single(int cpu, smp_call_func_t func, void *info,
 	csd = &csd_stack;
 	if (!wait) {
 		csd = this_cpu_ptr(&csd_data);
-		csd_lock(csd);
+		csd_lock(csd, -1);
 	}
 
 	err = generic_exec_single(cpu, csd, func, info);
 
 	if (wait)
-		csd_lock_wait(csd);
+		csd_lock_wait(csd, cpu);
 
 	put_cpu();
 
@@ -331,7 +372,7 @@ int smp_call_function_single_async(int cpu, call_single_data_t *csd)
 
 	/* We could deadlock if we have to wait here with interrupts disabled! */
 	if (WARN_ON_ONCE(csd->flags & CSD_FLAG_LOCK))
-		csd_lock_wait(csd);
+		csd_lock_wait(csd, -1);
 
 	csd->flags = CSD_FLAG_LOCK;
 	smp_wmb();
@@ -448,7 +489,7 @@ void smp_call_function_many(const struct cpumask *mask,
 	for_each_cpu(cpu, cfd->cpumask) {
 		call_single_data_t *csd = per_cpu_ptr(cfd->csd, cpu);
 
-		csd_lock(csd);
+		csd_lock(csd, cpu);
 		if (wait)
 			csd->flags |= CSD_FLAG_SYNCHRONOUS;
 		csd->func = func;
@@ -465,7 +506,7 @@ void smp_call_function_many(const struct cpumask *mask,
 			call_single_data_t *csd;
 
 			csd = per_cpu_ptr(cfd->csd, cpu);
-			csd_lock_wait(csd);
+			csd_lock_wait(csd, cpu);
 		}
 	}
 }

@@ -83,6 +83,7 @@
 #include <linux/blkdev.h>
 #include <linux/elevator.h>
 #include <linux/sched_clock.h>
+#include <asm/irq_regs.h>
 #include <linux/sched/task.h>
 #include <linux/sched/task_stack.h>
 #include <linux/context_tracking.h>
@@ -1159,10 +1160,73 @@ static int __init qin_wd_setup(char *str)
 }
 __setup("qin_wd_secs=", qin_wd_setup);
 
+static DEFINE_PER_CPU(call_single_data_t, qin_wd_csd);
+static cpumask_t qin_wd_answered;
+
+/* runs on the CPU that is asked, in its interrupt */
+static void qin_wd_cpu_here(void *unused)
+{
+	struct pt_regs *regs = get_irq_regs();
+
+	if (is_idle_task(current)) {
+		pr_emerg("qin_wd: CPU%d is idle\n", smp_processor_id());
+	} else {
+		pr_emerg("qin_wd: CPU%d runs %s/%d\n", smp_processor_id(),
+			 current->comm, task_pid_nr(current));
+		if (regs)
+			show_regs(regs);
+	}
+	cpumask_set_cpu(smp_processor_id(), &qin_wd_answered);
+}
+
+static bool qin_wd_cpu_answers(int cpu)
+{
+	int ms;
+
+	for (ms = 0; ms < 300 && !cpumask_test_cpu(cpu, &qin_wd_answered); ms++)
+		mdelay(1);
+	return cpumask_test_cpu(cpu, &qin_wd_answered);
+}
+
+/*
+ * The stack of a task that is running is not valid from outside. Let every
+ * CPU report itself, one after the other. A CPU that keeps interrupts off or
+ * does not wake up shows by not answering.
+ */
+static void qin_wd_show_cpus(void)
+{
+	struct task_struct *g, *p;
+	call_single_data_t *csd;
+	int cpu;
+
+	pr_emerg("qin_wd: CPUs online: %*pbl\n", cpumask_pr_args(cpu_online_mask));
+	rcu_read_lock();
+	for_each_process_thread(g, p) {
+		if (p->on_cpu)
+			pr_emerg("qin_wd: %s/%d is on CPU%d\n", p->comm,
+				 task_pid_nr(p), task_cpu(p));
+	}
+	rcu_read_unlock();
+
+	for_each_online_cpu(cpu) {
+		if (cpu == raw_smp_processor_id())
+			continue;
+		csd = &per_cpu(qin_wd_csd, cpu);
+		csd->func = qin_wd_cpu_here;
+		smp_call_function_single_async(cpu, csd);
+		if (qin_wd_cpu_answers(cpu))
+			continue;
+		pr_emerg("qin_wd: CPU%d does not answer, asking again\n", cpu);
+		arch_send_call_function_single_ipi(cpu);
+		if (!qin_wd_cpu_answers(cpu))
+			pr_emerg("qin_wd: CPU%d does not answer at all\n", cpu);
+	}
+}
+
 /*
  * Leave the reason of a failed start for recovery to read: the whole log goes
  * to /sys/fs/pstore/dmesg-ramoops-0, whatever the log level is. It ends with
- * the place where every process stands.
+ * the place where every process stands and what every CPU is doing.
  */
 static void qin_wd_report(void)
 {
@@ -1177,6 +1241,7 @@ static void qin_wd_report(void)
 			sched_show_task(p);
 	}
 	rcu_read_unlock();
+	qin_wd_show_cpus();
 	kmsg_dump(KMSG_DUMP_OOPS);
 }
 
