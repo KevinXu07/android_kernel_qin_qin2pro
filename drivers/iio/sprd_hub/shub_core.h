@@ -17,6 +17,10 @@
 
 #define SENSOR_TYPE_CALIBRATION_CFG				26
 #define SHUB_NAME                   "sprd-sensor"
+/* The sensor HAL of Android 9 looks for this IIO device and its trigger. */
+#define SHUB_IIO_NAME               "SPRDSensor"
+/* The same HAL writes the settings of each sensor chip here. */
+#define SHUB_FIRMWARE_DIR           "/data/vendor/sensorhub/"
 #define SHUB_RD                   "shub_rd"
 #define SHUB_RD_NWU                   "shub_rd_nwu"
 #define SHUB_SENSOR_NUM		7

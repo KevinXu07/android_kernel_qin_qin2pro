@@ -687,7 +687,7 @@ static void request_send_firmware(struct shub_data *sensor,
 			break;
 		dev_info(&sensor->sensor_pdev->dev,
 			 "try compatible sensor: %s\n", sensor_firms[i]);
-		sprintf(firmware_name, "/mnt/vendor/sensorhub/shub_fw_%s_cali",
+		sprintf(firmware_name, SHUB_FIRMWARE_DIR "shub_fw_%s_cali",
 			sensor_firms[i]);
 		dev_info(&sensor->sensor_pdev->dev,
 			 "fw path: %s\n", firmware_name);
@@ -725,7 +725,7 @@ static void request_send_firmware(struct shub_data *sensor,
 		kfree(cali_data);
 		filp_close(file, NULL);
 
-		sprintf(firmware_name, "/mnt/vendor/sensorhub/shub_fw_%s",
+		sprintf(firmware_name, SHUB_FIRMWARE_DIR "shub_fw_%s",
 			sensor_firms[i]);
 		file = filp_open(firmware_name, O_RDONLY, 0);
 		if (IS_ERR(file)) {
@@ -2878,7 +2878,7 @@ static int shub_probe(struct platform_device *pdev)
 		return -ENOMEM;
 	}
 
-	indio_dev->name = SHUB_NAME;
+	indio_dev->name = SHUB_IIO_NAME;
 	indio_dev->dev.parent = &pdev->dev;
 	indio_dev->info = &shub_iio_info;
 	indio_dev->channels = shub_channels;
