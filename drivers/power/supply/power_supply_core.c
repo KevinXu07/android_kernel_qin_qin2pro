@@ -568,6 +568,19 @@ EXPORT_SYMBOL_GPL(devm_power_supply_get_by_phandle);
 extern char battery_vendor_name[50];;
 extern int ontim_get_battery_type(void);
 
+/*
+ * Boards that can have different batteries append the battery number to the
+ * property names. The Qin 2 Pro device tree describes a single battery and
+ * uses the plain names, so fall back to those.
+ */
+static const char *power_supply_battery_prop(struct device_node *np, char *buf,
+					     size_t size, const char *name,
+					     int battery_id)
+{
+	snprintf(buf, size, "%s-%d", name, battery_id);
+	return of_find_property(np, buf, NULL) ? buf : name;
+}
+
 int power_supply_get_battery_info(struct power_supply *psy,
 				  struct power_supply_battery_info *info, int num)
 {
@@ -579,6 +592,7 @@ int power_supply_get_battery_info(struct power_supply *psy,
 	const __be32 *list;
 	int err, len, index, size;
 	char *propname;
+	char prop[64];
 	unsigned char battery_id=0;
 
 	battery_id = ontim_get_battery_type();
@@ -652,14 +666,11 @@ int power_supply_get_battery_info(struct power_supply *psy,
 			     &info->energy_full_design_uwh);
 //	of_property_read_u32(battery_np, "charge-full-design-microamp-hours",
 //			     &info->charge_full_design_uah);
-	propname = kasprintf(GFP_KERNEL, "charge-full-design-microamp-hours-%d", battery_id);
-	err = of_property_read_u32(battery_np, propname, &info->charge_full_design_uah);
-	if (err) {
-		/* Older Qin2Pro DTs expose the standard unnumbered property. */
-		err = of_property_read_u32(battery_np,
-				    "charge-full-design-microamp-hours",
-				    &info->charge_full_design_uah);
-	}
+	of_property_read_u32(battery_np,
+			     power_supply_battery_prop(battery_np, prop, sizeof(prop),
+						       "charge-full-design-microamp-hours",
+						       battery_id),
+			     &info->charge_full_design_uah);
 	dev_err(&psy->dev, "%s ;%dmAh;\n", __func__,info->charge_full_design_uah/1000);
 	of_property_read_u32(battery_np, "voltage-min-design-microvolt",
 			     &info->voltage_min_design_uv);
@@ -673,9 +684,12 @@ int power_supply_get_battery_info(struct power_supply *psy,
 			     &info->constant_charge_voltage_max_uv);
 //	of_property_read_u32(battery_np, "factory-internal-resistance-micro-ohms",
 //			     &info->factory_internal_resistance_uohm);
-	propname = kasprintf(GFP_KERNEL, "factory-internal-resistance-micro-ohms-%d", battery_id);
-	of_property_read_u32(battery_np, propname,&info->factory_internal_resistance_uohm);
-	dev_err(&psy->dev, "%s ;%dohm;\n", __func__,info->factory_internal_resistance_uohm/1000);
+	of_property_read_u32(battery_np,
+			     power_supply_battery_prop(battery_np, prop, sizeof(prop),
+						       "factory-internal-resistance-micro-ohms",
+						       battery_id),
+			     &info->factory_internal_resistance_uohm);
+	dev_err(&psy->dev, "%s ;%dmohm;\n", __func__,info->factory_internal_resistance_uohm/1000);
 	of_property_read_u32(battery_np, "charge-pumps-threshold-microvolt",
 			     &info->cp_ocv_threshold);
 	of_property_read_u32_index(battery_np, "charge-sdp-current-microamp", 0,
@@ -784,8 +798,10 @@ int power_supply_get_battery_info(struct power_supply *psy,
 	}
 
 //	list = of_get_property(battery_np, "capacity-temp-table", &size);
-	propname = kasprintf(GFP_KERNEL, "capacity-temp-table-%d", battery_id);
-	list = of_get_property(battery_np, propname, &size);
+	list = of_get_property(battery_np,
+			       power_supply_battery_prop(battery_np, prop, sizeof(prop),
+							 "capacity-temp-table", battery_id),
+			       &size);
 	if (!list || !size)
 		return 0;
 
@@ -807,8 +823,10 @@ int power_supply_get_battery_info(struct power_supply *psy,
 	}
 
 //	list = of_get_property(battery_np, "resistance-temp-table", &size);
-	propname = kasprintf(GFP_KERNEL, "resistance-temp-table-%d", battery_id);
-	list = of_get_property(battery_np, propname, &size);
+	list = of_get_property(battery_np,
+			       power_supply_battery_prop(battery_np, prop, sizeof(prop),
+							 "resistance-temp-table", battery_id),
+			       &size);
 	if (!list || !size)
 		return 0;
 

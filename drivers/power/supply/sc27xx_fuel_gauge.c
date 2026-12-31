@@ -75,7 +75,6 @@
 #define SC27XX_FGU_FIRST_POWERTON	GENMASK(3, 0)
 #define SC27XX_FGU_DEFAULT_CAP		GENMASK(11, 0)
 #define SC27XX_FGU_NORMAIL_POWERTON	0x5
-#define SC27XX_FGU_RTC2_RESET_VALUE	0xA05
 #define SC27XX_FGU_NORMAL_TO_FIRST_POWERON	0xA
 
 #define SC27XX_FGU_CUR_BASIC_ADC	8192
@@ -107,6 +106,9 @@
 #define SC27XX_FGU_DEBUG_EN_CMD		0x5a5aa5a5
 #define SC27XX_FGU_DEBUG_DIS_CMD	0x5a5a5a5a
 #define SC27XX_FGU_FCC_PERCENT		1000
+/* Largest believable differences between two capacities, in 0.1% */
+#define SC27XX_FGU_SAVED_CAP_DIFF	50
+#define SC27XX_FGU_OCV_CAP_DIFF		300
 
 #define interpolate(x, x1, y1, x2, y2) \
 	((y1) + ((((y2) - (y1)) * ((x) - (x1))) / ((x2) - (x1))))
@@ -592,42 +594,17 @@ static int sc27xx_fgu_get_charge_vol(struct sc27xx_fgu_data *data, int *val)
  */
 static int sc27xx_fgu_get_boot_capacity(struct sc27xx_fgu_data *data, int *cap)
 {
-	int ocv, ret;
+	int ocv, ret, last_cap, ocv_cap = -1;
 	bool is_first_poweron = sc27xx_fgu_is_first_poweron(data);
-	int current_ocv,current_cap,delta;
-	int charger_voltage;
 
-	sc27xx_fgu_get_charge_vol(data, &charger_voltage);
-
-	if(!is_first_poweron && data->bat_temp>150 && data->bat_temp<450 && charger_voltage<4000000)
-	{
-		sc27xx_fgu_get_vbat_ocv(data, &current_ocv);
-		current_cap = power_supply_ocv2cap_simple(data->cap_table, data->table_len,
-						   current_ocv);
-		 sc27xx_fgu_read_last_cap(data, cap);
-
-		 if( current_cap*10 >= *cap)
-		 	delta = current_cap*10 -*cap;
-		 else
-		 	delta = *cap - current_cap*10;
-
-       //       if(delta >100)         
-       //              is_first_poweron= true;
-       //dev_err(data->dev, "%s 10;%d;%d;%d;%d;%d;\n",__func__,is_first_poweron,delta,current_ocv,current_cap*10,*cap);
-
-		 if(delta >300)
-		 {
-			data->boot_cap = current_cap*10;
-			dev_err(data->dev, "%s >300;%d;%d;%d;T:%d;\n",__func__,current_ocv,current_cap*10,*cap,data->bat_temp);
-			*cap = current_cap*10;
-			return 0;
-
-		 }	
-	         dev_err(data->dev, "%s <300;%d;%d;%d;T:%d;\n",__func__,current_ocv,current_cap*10,*cap,data->bat_temp);
-	}
-	else
-	         dev_err(data->dev, "%s first=%d;temp=%d;vbus=%d;\n",__func__,is_first_poweron,data->bat_temp,charger_voltage/1000);
-		
+	/*
+	 * The capacity table is made for normal temperatures. The OCV takes the
+	 * current into account, so this also works with a charger connected.
+	 */
+	if (data->bat_temp > 150 && data->bat_temp < 450 &&
+	    !sc27xx_fgu_get_vbat_ocv(data, &ocv))
+		ocv_cap = 10 * power_supply_ocv2cap_simple(data->cap_table,
+							   data->table_len, ocv);
 
 	if (is_charger_mode)
 		sc27xx_fgu_get_boot_voltage(data, &data->boot_vol);
@@ -637,14 +614,13 @@ static int sc27xx_fgu_get_boot_capacity(struct sc27xx_fgu_data *data, int *cap)
 	 * re-calculate the initial battery capacity.
 	 */
 	if (!is_first_poweron) {
-		ret = sc27xx_fgu_read_last_cap(data, cap);
+		ret = sc27xx_fgu_read_last_cap(data, &last_cap);
 		if (ret) {
 			dev_err(data->dev, "Failed to read last cap, ret = %d\n",
 				ret);
 			return ret;
 		}
 
-		data->boot_cap = *cap;
 		ret = sc27xx_fgu_read_normal_temperature_cap(data, cap);
 		if (ret) {
 			dev_err(data->dev, "Failed to read normal temperature cap, ret = %d\n",
@@ -652,13 +628,32 @@ static int sc27xx_fgu_get_boot_capacity(struct sc27xx_fgu_data *data, int *cap)
 			return ret;
 		}
 
-		if (*cap == SC27XX_FGU_DEFAULT_CAP || *cap == SC27XX_FGU_RTC2_RESET_VALUE) {
-			*cap = data->boot_cap;
-			ret = sc27xx_fgu_save_normal_temperature_cap(data, data->boot_cap);
-			if (ret < 0)
-				dev_err(data->dev, "Failed to initialize fgu user area status1 register\n");
+		dev_info(data->dev, "init: boot_cap = %d, normal_cap = %d, ocv_cap = %d, temp = %d\n",
+			 last_cap, *cap, ocv_cap, data->bat_temp);
+
+		/*
+		 * The second user area does not always hold what we saved: after
+		 * running recovery (Linux 4.4) there are values like 112% in it.
+		 * Use the first area if the second one can't be right.
+		 */
+		if (*cap > SC27XX_FGU_FCC_PERCENT ||
+		    (ocv_cap >= 0 &&
+		     abs(*cap - last_cap) > SC27XX_FGU_SAVED_CAP_DIFF &&
+		     abs(*cap - ocv_cap) > abs(last_cap - ocv_cap)))
+			*cap = min(last_cap, SC27XX_FGU_FCC_PERCENT);
+
+		/* Both can be wrong, but the battery voltage can't be that far off. */
+		if (ocv_cap >= 0 && abs(*cap - ocv_cap) > SC27XX_FGU_OCV_CAP_DIFF) {
+			dev_err(data->dev, "init: saved capacity %d is wrong, using %d\n",
+				*cap, ocv_cap);
+			*cap = ocv_cap;
+			last_cap = ocv_cap;
 		}
-		dev_info(data->dev, "init: boot_cap = %d, normal_cap = %d\n", data->boot_cap, *cap);
+
+		data->boot_cap = last_cap;
+		ret = sc27xx_fgu_save_normal_temperature_cap(data, *cap);
+		if (ret < 0)
+			dev_err(data->dev, "Failed to initialize fgu user area status1 register\n");
 
 		return sc27xx_fgu_save_boot_mode(data, SC27XX_FGU_NORMAIL_POWERTON);
 	}
