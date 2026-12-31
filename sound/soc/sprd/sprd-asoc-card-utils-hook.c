@@ -15,6 +15,7 @@
 #include <linux/gpio.h>
 #include <linux/of.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of_gpio.h>
 #include <linux/platform_device.h>
 #include <linux/spinlock.h>
@@ -55,6 +56,8 @@ static struct sprd_asoc_hook_spk_priv hook_spk_priv;
 
 static int select_mode;
 
+static void hook_spk_aw87xx_resume(void);
+
 static ssize_t select_mode_show(struct kobject *kobj,
 				struct kobj_attribute *attr, char *buff)
 {
@@ -76,6 +79,8 @@ static ssize_t select_mode_store(struct kobject *kobj,
 	}
 	select_mode = level;
 	pr_info("speaker ext pa select_mode = %d\n", select_mode);
+	if (!select_mode)
+		hook_spk_aw87xx_resume();
 
 	return len;
 }
@@ -169,13 +174,41 @@ static int hook_general_spk(int id, int on)
  * "ext_spk_r"/"ext_spk_l" GPIOs are only requested high, and are pulsed as a
  * fallback when the I2C amp is missing.
  */
+static DEFINE_MUTEX(hook_spk_lock);
+/* An amp that should be on but was left off because of select_mode. */
+static bool hook_spk_skipped[2];
+
+/*
+ * The audio HAL sets select_mode 1 for the time of a call: the speakerphone
+ * then uses only the left amp, the one next to the earpiece and far from the
+ * microphone.  Bring the other one back afterwards if it is still in use.
+ */
+static void hook_spk_aw87xx_resume(void)
+{
+	int i, ret;
+
+	mutex_lock(&hook_spk_lock);
+	for (i = 0; i < ARRAY_SIZE(hook_spk_skipped); i++) {
+		if (!hook_spk_skipped[i])
+			continue;
+		hook_spk_skipped[i] = false;
+		ret = qin_aw87339_set_speaker(i ? QIN_AW87339_L :
+					      QIN_AW87339_R, true);
+		pr_info("%s id: %d, ret: %d\n", __func__, i, ret);
+	}
+	mutex_unlock(&hook_spk_lock);
+}
+
 static int hook_spk_aw87xx(int id, int on)
 {
-	int ret;
+	int ret, i = id != BOARD_FUNC_SPK;
 
+	mutex_lock(&hook_spk_lock);
 	/* select_mode 1 keeps only the left amp, 2 only the right one. */
-	if (on && ((id == BOARD_FUNC_SPK && select_mode == 1) ||
-		   (id == BOARD_FUNC_SPK1 && select_mode == 2)))
+	hook_spk_skipped[i] = on && ((id == BOARD_FUNC_SPK && select_mode == 1) ||
+				     (id == BOARD_FUNC_SPK1 && select_mode == 2));
+	mutex_unlock(&hook_spk_lock);
+	if (hook_spk_skipped[i])
 		return HOOK_OK;
 
 	ret = qin_aw87339_set_speaker(id == BOARD_FUNC_SPK ? QIN_AW87339_R :
@@ -290,6 +323,13 @@ static int sprd_asoc_card_parse_hook(struct device *dev,
 				"Hook selection %d is invalid!\n", hook_sel);
 			return -EINVAL;
 		}
+		/*
+		 * The stock 4.4 driver had one hook for all speakers, and the
+		 * device tree gives both of them the type 0.  Here every
+		 * function has its own entry: without this the left speaker
+		 * is never switched on, and it is the only one in a call.
+		 */
+		ext_ctrl_type = type;
 		ext_hook->ext_ctrl[ext_ctrl_type] = ext_hook_arr[hook_sel].hook;
 
 		priv_data = buf[CELL_PRIV + num];

@@ -119,9 +119,14 @@ int qin_aw87339_set_speaker(int amp, bool on)
 		return -EINVAL;
 
 	mutex_lock(&aw87339_lock);
-	if (aw87339_amps[amp])
-		ret = aw87339_set_mode(aw87339_amps[amp],
-				       on ? AW87339_SPEAKER : AW87339_OFF);
+	if (aw87339_amps[amp]) {
+		/* A late speaker-off must not mute the earpiece. */
+		if (!on && aw87339_amps[amp]->mode == AW87339_RECEIVER)
+			ret = 0;
+		else
+			ret = aw87339_set_mode(aw87339_amps[amp],
+					       on ? AW87339_SPEAKER : AW87339_OFF);
+	}
 	mutex_unlock(&aw87339_lock);
 	return ret;
 }
