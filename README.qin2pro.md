@@ -18,7 +18,9 @@ The LineageOS build compiles the kernel with `lineage_qin2pro_defconfig`
 (`m kernel`). Boot and recovery images are made by `tools/mkboot.py` of the
 device tree.
 
-The GPU, Wi-Fi, Bluetooth and FM modules are prebuilt in the vendor tree. Check
+The GPU, Wi-Fi, Bluetooth and FM modules are prebuilt in the vendor tree. Their
+sources are in https://github.com/KevinXu07/android_kernel_modules_qin2pro_wcn and
+https://github.com/KevinXu07/android_kernel_modules_qin2pro_gpu. Check
 them with `tools/check_module_crc.py` of the device tree after every change of
 the configuration or of a structure. Modules for one branch do not load on the
 other.
