@@ -1046,6 +1046,9 @@ static inline void mark_readonly(void)
 /*
  * Boot watchdog: until userspace reports a finished boot, keep a
  * boot-recovery command in misc (p4) so a failed boot ends in recovery.
+ * When recovery itself is started, misc holds its arguments and stays as it
+ * is; if recovery does not come up, clear them so the phone starts Android
+ * instead of the same recovery over and over.
  * Create the block-dev node directly so this works even before ueventd has
  * made the nodes. First stage init mounts a tmpfs on /dev, which hides a node
  * made before, so this runs again on every attempt.
@@ -1081,6 +1084,22 @@ static void qin_wd_open_misc(void)
 		qin_misc_file = f;
 }
 
+/* the bootloader tells what it has started */
+static bool qin_wd_recovery(void)
+{
+	return strstr(saved_command_line, "androidboot.mode=recovery");
+}
+
+/* the command, status and recovery fields of struct bootloader_message */
+static void qin_wd_clear_bcb(size_t len)
+{
+	loff_t pos = 0;
+	static char zero[32 + 32 + 768];
+
+	if (qin_misc_file && !IS_ERR(qin_misc_file))
+		kernel_write(qin_misc_file, zero, min(len, sizeof(zero)), &pos);
+}
+
 static void qin_wd_write_bcb(void)
 {
 	loff_t pos = 0;
@@ -1098,7 +1117,10 @@ static int qin_panic_notify(struct notifier_block *nb,
 			    unsigned long ev, void *ptr)
 {
 	/* panic context: cannot open files; reuse cached handle */
-	qin_wd_write_bcb();
+	if (!qin_wd_recovery())
+		qin_wd_write_bcb();
+	else if (!qin_boot_done)
+		qin_wd_clear_bcb(SIZE_MAX);
 	return NOTIFY_DONE;
 }
 
@@ -1107,7 +1129,7 @@ static int qin_reboot_notify(struct notifier_block *nb,
 {
 	/* orderly reboot -> recovery only if boot never finished;
 	 * after boot_ok a normal reboot must boot system again */
-	if (!qin_boot_done)
+	if (!qin_boot_done && !qin_wd_recovery())
 		qin_wd_write_bcb();
 	return NOTIFY_DONE;
 }
@@ -1129,7 +1151,7 @@ static int __init qin_panic_reg(void)
 early_initcall(qin_panic_reg);
 
 /* seconds until a start counts as failed, qin_wd_secs= on the command line */
-static unsigned int qin_wd_secs = 720;
+static unsigned int qin_wd_secs;
 
 static int __init qin_wd_setup(char *str)
 {
@@ -1146,8 +1168,8 @@ static void qin_wd_report(void)
 {
 	struct task_struct *g, *p;
 
-	pr_emerg("qin_wd: not started after %u s, restarting into recovery\n",
-		 qin_wd_secs);
+	pr_emerg("qin_wd: not started after %u s, restarting into %s\n",
+		 qin_wd_secs, qin_wd_recovery() ? "Android" : "recovery");
 	rcu_read_lock();
 	for_each_process_thread(g, p) {
 		if (p->mm || (p->state & TASK_UNINTERRUPTIBLE &&
@@ -1161,22 +1183,28 @@ static void qin_wd_report(void)
 static int qin_wd_thread(void *unused)
 {
 	unsigned int tick = 0;
+	bool recovery = qin_wd_recovery();
+
+	if (!qin_wd_secs)
+		qin_wd_secs = recovery ? 180 : 720;
 
 	for (tick = 1; tick <= qin_wd_secs * 10 / 3; tick++) {
 		msleep(300);
 		qin_wd_open_misc();
-		qin_wd_write_bcb();
+		if (!recovery)
+			qin_wd_write_bcb();
 		/* userspace signals boot-done by creating /dev/qin_boot_ok */
 		if (sys_access("/dev/qin_boot_ok", 0) == 0) {
-			loff_t zpos = 0;
-			static char zero[64];
-			if (qin_misc_file && !IS_ERR(qin_misc_file))
-				kernel_write(qin_misc_file, zero, sizeof(zero), &zpos);
+			/* recovery clears its own arguments when it is done */
+			if (!recovery)
+				qin_wd_clear_bcb(64);
 			qin_boot_done = 1;
 			return 0;
 		}
 	}
-	/* BCB already in place */
+	if (recovery)
+		qin_wd_clear_bcb(SIZE_MAX);
+	/* otherwise the BCB is already in place */
 	qin_wd_report();
 	emergency_restart();
 
