@@ -109,6 +109,7 @@
 /* Largest believable differences between two capacities, in 0.1% */
 #define SC27XX_FGU_SAVED_CAP_DIFF	50
 #define SC27XX_FGU_OCV_CAP_DIFF		300
+#define SC27XX_FGU_OCV_CAP_DIFF_FOREIGN	100
 
 #define interpolate(x, x1, y1, x2, y2) \
 	((y1) + ((((y2) - (y1)) * ((x) - (x1))) / ((x2) - (x1))))
@@ -594,7 +595,7 @@ static int sc27xx_fgu_get_charge_vol(struct sc27xx_fgu_data *data, int *val)
  */
 static int sc27xx_fgu_get_boot_capacity(struct sc27xx_fgu_data *data, int *cap)
 {
-	int ocv, ret, last_cap, ocv_cap = -1;
+	int ocv, ret, last_cap, ocv_cap = -1, max_diff = SC27XX_FGU_OCV_CAP_DIFF;
 	bool is_first_poweron = sc27xx_fgu_is_first_poweron(data);
 
 	/*
@@ -634,8 +635,14 @@ static int sc27xx_fgu_get_boot_capacity(struct sc27xx_fgu_data *data, int *cap)
 		/*
 		 * The second user area does not always hold what we saved: after
 		 * running recovery (Linux 4.4) there are values like 112% in it.
-		 * Use the first area if the second one can't be right.
+		 * Use the first area if the second one can't be right. We keep both
+		 * areas within about 1%. If they are further apart, recovery wrote
+		 * the first one too, and its gauge can be 20% off.
 		 */
+		if (*cap > SC27XX_FGU_FCC_PERCENT ||
+		    abs(*cap - last_cap) > SC27XX_FGU_SAVED_CAP_DIFF)
+			max_diff = SC27XX_FGU_OCV_CAP_DIFF_FOREIGN;
+
 		if (*cap > SC27XX_FGU_FCC_PERCENT ||
 		    (ocv_cap >= 0 &&
 		     abs(*cap - last_cap) > SC27XX_FGU_SAVED_CAP_DIFF &&
@@ -643,7 +650,7 @@ static int sc27xx_fgu_get_boot_capacity(struct sc27xx_fgu_data *data, int *cap)
 			*cap = min(last_cap, SC27XX_FGU_FCC_PERCENT);
 
 		/* Both can be wrong, but the battery voltage can't be that far off. */
-		if (ocv_cap >= 0 && abs(*cap - ocv_cap) > SC27XX_FGU_OCV_CAP_DIFF) {
+		if (ocv_cap >= 0 && abs(*cap - ocv_cap) > max_diff) {
 			dev_err(data->dev, "init: saved capacity %d is wrong, using %d\n",
 				*cap, ocv_cap);
 			*cap = ocv_cap;
