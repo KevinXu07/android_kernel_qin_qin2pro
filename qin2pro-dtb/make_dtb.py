@@ -10,13 +10,16 @@ import re
 import subprocess
 
 HERE = Path(__file__).resolve().parent
-DTC = '/home/kevin/los/out/host/linux-x86/bin/dtc'
+DTC = str(HERE.parents[3] / 'out/host/linux-x86/bin/dtc')
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--source', type=Path, default=HERE / 'merged-qin414.dts')
 parser.add_argument('--output', type=Path, default=HERE / 'merged-qin414.dtb')
 args = parser.parse_args()
 source, output = args.source.resolve(), args.output.resolve()
 text = source.read_text(encoding='utf-8')
+# These boot arguments decide the SELinux mode; the bootloader's are ignored.
+if 'androidboot.selinux=enforcing' not in text:
+    raise SystemExit('Refusing DT: bootargs must have androidboot.selinux=enforcing.')
 # The stock DT keeps flash-ic@63 disabled under i2c@70600000 (the real bus).
 # Enabling it is only allowed there; any other placement is the old
 # wrong-bus mistake (that variant also grabbed the flash-sync pin and broke
