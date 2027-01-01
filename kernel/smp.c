@@ -15,6 +15,7 @@
 #include <linux/init.h>
 #include <linux/gfp.h>
 #include <linux/smp.h>
+#include <linux/moduleparam.h>
 #include <linux/cpu.h>
 #include <linux/sched.h>
 #include <linux/sched/clock.h>
@@ -104,33 +105,44 @@ void __init call_function_init(void)
  * previous function call. For multi-cpu calls its even more interesting
  * as we'll have to ensure no other cpu is observing our csd.
  */
-#define CSD_WAIT_REPORT_NS	(2ULL * NSEC_PER_SEC)
+#define CSD_RETRY_NS	(3ULL * NSEC_PER_MSEC)
+#define CSD_REPORT_NS	(2ULL * NSEC_PER_SEC)
+
+/* how often a CPU had to be asked again since the start */
+static unsigned int asked_again;
+module_param(asked_again, uint, 0444);
 
 /*
- * Nothing sends the request again if a CPU misses it: the queue of that CPU
- * is not empty any more, so later callers send no interrupt either and all of
- * them wait forever with preemption off. Say which CPU does not answer and
- * interrupt it once more. Newer kernels do the same.
+ * SC9863A: an interrupt that arrives while the firmware powers a CPU down
+ * (idle state core_pd) is lost now and then, if it comes within
+ * 20 us of the one before. It stays pending, but the CPU sleeps until another
+ * interrupt comes. Nobody else sends one: the queue of that CPU is not empty
+ * any more, so later callers only wait, with preemption off. Two starts of the
+ * phone ended like that, when netd switched a static key and had to ask all
+ * CPUs for every place in the code.
+ *
+ * A CPU that is powered down answers within 1 ms. Ask again after 3 ms, and
+ * say so if there is no answer for a long time.
  */
-static noinline void csd_wait_report(call_single_data_t *csd, int cpu, u64 ns)
+static noinline void csd_ask_again(call_single_data_t *csd, u64 ns, u64 *report)
 {
-	if (cpu < 0) {
-		pr_alert("CPU%d has waited %llu ms for a request (%pS)\n",
-			 smp_processor_id(), div_u64(ns, NSEC_PER_MSEC),
-			 csd->func);
-		return;
+	int cpu = READ_ONCE(csd->cpu);
+	bool online = cpu < nr_cpu_ids && cpu_online(cpu);
+
+	asked_again++;
+	if (ns > *report) {
+		pr_alert("CPU%d has waited %llu ms for CPU%d (%pS), online %d\n",
+			 smp_processor_id(), div_u64(ns, NSEC_PER_MSEC), cpu,
+			 csd->func, online);
+		*report = ns + CSD_REPORT_NS;
 	}
-	pr_alert("CPU%d has waited %llu ms for CPU%d (%pS), online %d, asking again\n",
-		 smp_processor_id(), div_u64(ns, NSEC_PER_MSEC), cpu,
-		 csd->func, cpu_online(cpu));
-	if (cpu_online(cpu))
+	if (online)
 		arch_send_call_function_single_ipi(cpu);
 }
 
-/* @cpu is the CPU that has to answer, or -1 if it is not known */
-static __always_inline void csd_lock_wait(call_single_data_t *csd, int cpu)
+static __always_inline void csd_lock_wait(call_single_data_t *csd)
 {
-	u64 start = 0, now, next = CSD_WAIT_REPORT_NS;
+	u64 start = 0, now, next = CSD_RETRY_NS, report = CSD_REPORT_NS;
 	unsigned int val;
 
 	for (;;) {
@@ -143,15 +155,15 @@ static __always_inline void csd_lock_wait(call_single_data_t *csd, int cpu)
 		if (!start) {
 			start = now;
 		} else if (unlikely(now - start > next)) {
-			csd_wait_report(csd, cpu, now - start);
-			next = now - start + CSD_WAIT_REPORT_NS;
+			csd_ask_again(csd, now - start, &report);
+			next = now - start + CSD_RETRY_NS;
 		}
 	}
 }
 
-static __always_inline void csd_lock(call_single_data_t *csd, int cpu)
+static __always_inline void csd_lock(call_single_data_t *csd)
 {
-	csd_lock_wait(csd, cpu);
+	csd_lock_wait(csd);
 	csd->flags |= CSD_FLAG_LOCK;
 
 	/*
@@ -204,6 +216,7 @@ static int generic_exec_single(int cpu, call_single_data_t *csd,
 
 	csd->func = func;
 	csd->info = info;
+	csd->cpu = cpu;
 
 	/*
 	 * The list addition should be visible before sending the IPI
@@ -334,13 +347,13 @@ int smp_call_function_single(int cpu, smp_call_func_t func, void *info,
 	csd = &csd_stack;
 	if (!wait) {
 		csd = this_cpu_ptr(&csd_data);
-		csd_lock(csd, -1);
+		csd_lock(csd);
 	}
 
 	err = generic_exec_single(cpu, csd, func, info);
 
 	if (wait)
-		csd_lock_wait(csd, cpu);
+		csd_lock_wait(csd);
 
 	put_cpu();
 
@@ -372,7 +385,7 @@ int smp_call_function_single_async(int cpu, call_single_data_t *csd)
 
 	/* We could deadlock if we have to wait here with interrupts disabled! */
 	if (WARN_ON_ONCE(csd->flags & CSD_FLAG_LOCK))
-		csd_lock_wait(csd, -1);
+		csd_lock_wait(csd);
 
 	csd->flags = CSD_FLAG_LOCK;
 	smp_wmb();
@@ -489,11 +502,12 @@ void smp_call_function_many(const struct cpumask *mask,
 	for_each_cpu(cpu, cfd->cpumask) {
 		call_single_data_t *csd = per_cpu_ptr(cfd->csd, cpu);
 
-		csd_lock(csd, cpu);
+		csd_lock(csd);
 		if (wait)
 			csd->flags |= CSD_FLAG_SYNCHRONOUS;
 		csd->func = func;
 		csd->info = info;
+		csd->cpu = cpu;
 		if (llist_add(&csd->llist, &per_cpu(call_single_queue, cpu)))
 			__cpumask_set_cpu(cpu, cfd->cpumask_ipi);
 	}
@@ -506,7 +520,7 @@ void smp_call_function_many(const struct cpumask *mask,
 			call_single_data_t *csd;
 
 			csd = per_cpu_ptr(cfd->csd, cpu);
-			csd_lock_wait(csd, cpu);
+			csd_lock_wait(csd);
 		}
 	}
 }

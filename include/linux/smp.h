@@ -20,6 +20,9 @@ struct __call_single_data {
 	smp_call_func_t func;
 	void *info;
 	unsigned int flags;
+#ifndef __GENKSYMS__	/* in the padding, the modules need not know */
+	unsigned int cpu;	/* the CPU that has to answer */
+#endif
 };
 
 /* Use __aligned() to avoid to use 2 cache lines for 1 csd */
