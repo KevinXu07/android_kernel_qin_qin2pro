@@ -49,6 +49,10 @@ only the values listed in `qin2pro_runtime_prefix()` in
   `/dev/qin_boot_ok` after 12 minutes ends in recovery, and recovery has
   3 minutes before the phone starts Android. `qin_wd_secs=` changes the limit.
   The log is kept in pstore.
+- **CPU idle** (`kernel/smp.c`): an interrupt that arrives while the firmware
+  powers a CPU down sometimes does not wake it. A CPU that waits for another one
+  asks again after 3 ms; without that, a start could hang on the first screen.
+  `/sys/module/smp/parameters/asked_again` counts it.
 - **Display** (`drivers/gpu/drm/sprd`): RM67191 panel, 576 x 1440 at 59.97 Hz.
   Compressed GPU buffers (FBCDC) are not supported by the display controller.
 - **GPU**: PowerVR GE8322 with firmware 22.86.104.218 inside the kernel.
